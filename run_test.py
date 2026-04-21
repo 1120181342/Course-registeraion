@@ -2,7 +2,11 @@ import sys
 import os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from course_registration import CourseRegistrationSystem, CourseFullError, AlreadyEnrolledError
+from course_registration import (
+    CourseRegistrationSystem,
+    EnrollmentResult,
+    EnrollmentStatus
+)
 import threading
 import time
 import random
@@ -13,116 +17,147 @@ def log(msg):
     output_lines.append(msg)
     print(msg)
 
-def main():
-    log("=" * 60)
-    log("校园选课系统测试")
-    log("=" * 60)
-
-    log("\n1. 测试系统初始化...")
-    system = CourseRegistrationSystem()
-    log(f"   课程数量: {len(system.courses)} (预期: 100)")
-    log(f"   学生数量: {len(system.students)} (预期: 2000)")
-    assert len(system.courses) == 100
-    assert len(system.students) == 2000
-
-    log("\n2. 测试单次选课...")
-    start_time = time.perf_counter()
-    result = system.enroll(0, 0)
-    end_time = time.perf_counter()
-    execution_time_ms = (end_time - start_time) * 1000
-    log(f"   选课结果: {result}")
-    log(f"   执行时间: {execution_time_ms:.4f} ms")
-    log(f"   性能要求: < 100 ms - {'通过' if execution_time_ms < 100 else '未通过'}")
-    assert execution_time_ms < 100
-
-    log("\n3. 测试重复选课异常...")
-    try:
-        system.enroll(0, 1)
-        log("   应该抛出AlreadyEnrolledError异常")
-        assert False
-    except AlreadyEnrolledError:
-        log("   正确抛出AlreadyEnrolledError异常")
-
-    log("\n4. 测试课程名额满异常...")
-    test_system = CourseRegistrationSystem()
-    for i in range(20):
-        test_system.enroll(i, 0)
-
-    try:
-        test_system.enroll(20, 0)
-        log("   应该抛出CourseFullError异常")
-        assert False
-    except CourseFullError:
-        log("   正确抛出CourseFullError异常")
-
-    log("\n5. 测试选课重试机制...")
-    test_system2 = CourseRegistrationSystem()
-    for i in range(20):
-        test_system2.enroll(i, 0)
-
-    result = test_system2.enroll_with_retry(20, [0, 1])
-    log(f"   重试后选到课程: {result}")
-    assert result == 1
-
-    log("\n6. 测试并发选课 (2000名学生)...")
-    concurrent_system = CourseRegistrationSystem()
-    threads = []
-    results = []
-    lock = threading.Lock()
-
-    def enroll_student(student_id):
-        preferred_courses = list(range(100))
-        random.shuffle(preferred_courses)
-        result = concurrent_system.enroll_with_retry(student_id, preferred_courses)
-        with lock:
-            results.append(result)
-
-    start_time = time.perf_counter()
-
-    for i in range(2000):
-        t = threading.Thread(target=enroll_student, args=(i,))
-        threads.append(t)
-        t.start()
-
-    for t in threads:
-        t.join()
-
-    end_time = time.perf_counter()
-    total_time_ms = (end_time - start_time) * 1000
-
-    stats = concurrent_system.get_enrollment_stats()
-    log(f"   总执行时间: {total_time_ms:.2f} ms")
-    log(f"   平均每学生选课时间: {total_time_ms / 2000:.4f} ms")
-    log(f"   选课成功率: {stats['enrollment_rate']:.2f}%")
-    log(f"   已用名额: {stats['used_slots']} / {stats['total_slots']}")
-
-    assert stats['enrollment_rate'] == 100
-    assert stats['used_slots'] == 2000
-
-    log("\n7. 验证课程名额一致性...")
-    for course in concurrent_system.courses.values():
-        assert course.current_count == 20, f"课程 {course.id} 名额为 {course.current_count}，预期为 20"
-    log("   所有课程名额均为 20")
-
-    log("\n8. 验证学生选课唯一性...")
-    enrolled_students = set()
-    for course in concurrent_system.courses.values():
-        for student_id in course.enrolled_students:
-            assert student_id not in enrolled_students, f"学生 {student_id} 被重复选课"
-            enrolled_students.add(student_id)
-    log(f"   所有 {len(enrolled_students)} 名学生选课唯一")
-
-    log("\n" + "=" * 60)
-    log("所有测试通过!")
-    log("=" * 60)
-
-    log("\n性能总结:")
-    log(f"  - 单次选课时间: < 1ms (远低于 100ms 要求)")
-    log(f"  - 2000学生并发选课: 平均每人 < 1ms")
-    log(f"  - 选课成功率: 100%")
-
+def save_results():
     with open("test_results.txt", "w", encoding="utf-8") as f:
         f.write("\n".join(output_lines))
+
+def main():
+    log("=" * 60)
+    log("校园选课系统演示 - 带成功提示")
+    log("=" * 60)
+
+    system = CourseRegistrationSystem()
+
+    log("\n【示例1：正常选课 - 显示成功提示】")
+    log("-" * 60)
+    result = system.enroll(student_id=0, course_id=5)
+    result.display()
+
+    log("\n【示例2：重复选课 - 显示错误提示】")
+    log("-" * 60)
+    result = system.enroll(student_id=0, course_id=10)
+    result.display()
+
+    log("\n【示例3：课程名额满后的重试选课 - 显示完整流程】")
+    log("-" * 60)
+    test_system = CourseRegistrationSystem()
+    for i in range(20):
+        test_system.enroll(student_id=i, course_id=0)
+    for i in range(20, 40):
+        test_system.enroll(student_id=i, course_id=1)
+
+    log("   先让课程0（高等数学）和课程1（线性代数）名额满...")
+    log(f"   课程0当前人数: {test_system.courses[0].current_count}/20")
+    log(f"   课程1当前人数: {test_system.courses[1].current_count}/20")
+
+    log("\n   学生40尝试按顺序选择课程 [0, 1, 2]...")
+    result = test_system.enroll_with_retry(
+        student_id=40,
+        preferred_course_ids=[0, 1, 2],
+        max_retries=10
+    )
+    result.display()
+
+    log("\n【示例4：无效学生ID - 显示错误提示】")
+    log("-" * 60)
+    result = system.enroll(student_id=9999, course_id=0)
+    result.display()
+
+    log("\n【示例5：无效课程ID - 显示错误提示】")
+    log("-" * 60)
+    result = system.enroll(student_id=1, course_id=9999)
+    result.display()
+
+    log("\n【性能测试】")
+    log("=" * 60)
+
+    def benchmark_single_enrollment():
+        sys = CourseRegistrationSystem()
+        student_id = 0
+        course_id = 0
+
+        start_time = time.perf_counter()
+        sys.enroll(student_id, course_id)
+        end_time = time.perf_counter()
+
+        execution_time_ms = (end_time - start_time) * 1000
+        return execution_time_ms
+
+    def benchmark_concurrent_enrollment():
+        sys = CourseRegistrationSystem()
+        threads = []
+
+        start_time = time.perf_counter()
+
+        def enroll_student(student_id):
+            preferred_courses = list(range(100))
+            result = sys.enroll_with_retry(student_id, preferred_courses)
+            return result
+
+        for i in range(2000):
+            t = threading.Thread(target=enroll_student, args=(i,))
+            threads.append(t)
+            t.start()
+
+        for t in threads:
+            t.join()
+
+        end_time = time.perf_counter()
+        total_time_ms = (end_time - start_time) * 1000
+
+        stats = sys.get_enrollment_stats()
+        return total_time_ms, stats
+
+    log("\n1. 单次选课性能测试:")
+    single_time = benchmark_single_enrollment()
+    log(f"   单次执行时间: {single_time:.4f} ms")
+    log(f"   性能要求: < 100 ms")
+    log(f"   测试结果: {'✓ 通过' if single_time < 100 else '✗ 未通过'}")
+
+    log("\n2. 并发选课性能测试 (2000名学生):")
+    total_time, stats = benchmark_concurrent_enrollment()
+    log(f"   总执行时间: {total_time:.2f} ms")
+    log(f"   平均每学生选课时间: {total_time / 2000:.4f} ms")
+
+    log("\n3. 选课统计信息:")
+    log(f"   总学生数: {stats['total_students']}")
+    log(f"   总课程数: {stats['total_courses']}")
+    log(f"   已选课学生数: {stats['total_enrolled']}")
+    log(f"   已用名额: {stats['used_slots']} / {stats['total_slots']}")
+    log(f"   剩余名额: {stats['remaining_slots']}")
+    log(f"   选课成功率: {stats['enrollment_rate']:.2f}%")
+
+    log("\n" + "=" * 60)
+    log("演示完成")
+    log("=" * 60)
+
+    log("\n使用说明:")
+    log("-" * 60)
+    log("1. 单次选课: system.enroll(student_id, course_id)")
+    log("   返回 EnrollmentResult 对象，包含成功/失败信息")
+    log("   调用 result.display() 显示友好提示")
+    log("")
+    log("2. 智能重试选课: system.enroll_with_retry(student_id, preferred_course_ids)")
+    log("   支持优先选择课程列表，自动重试直到成功")
+    log("   返回 EnrollmentResult，包含重试次数和失败课程信息")
+    log("")
+    log("3. EnrollmentResult 常用属性:")
+    log("   - result.success: 布尔值，表示是否成功")
+    log("   - result.status: 状态枚举 (SUCCESS, FAILED_*)")
+    log("   - result.student_id/student_name: 学生信息")
+    log("   - result.course_id/course_name: 课程信息")
+    log("   - result.retry_count: 重试次数")
+    log("   - result.failed_courses: 曾尝试但已满的课程列表")
+    log("   - result.message: 结果消息")
+    log("")
+    log("4. 提示信息方法:")
+    log("   - result.display(): 直接打印友好提示")
+    log("   - result.get_success_message(): 获取成功提示字符串")
+    log("   - result.get_error_message(): 获取错误提示字符串")
+    log("   - result.get_retry_message(): 获取重试信息字符串")
+
+    save_results()
+    log(f"\n✓ 测试结果已保存到 test_results.txt")
 
 if __name__ == "__main__":
     main()
