@@ -99,6 +99,301 @@ class InspectionReport:
         return HealthStatus.UNKNOWN
 
 
+@dataclass
+class CategorySummary:
+    category: str
+    category_name: str
+    total_items: int
+    passed_items: int
+    warning_items: int
+    critical_items: int
+    unknown_items: int
+    category_status: HealthStatus
+    critical_items_list: List[str] = field(default_factory=list)
+    warning_items_list: List[str] = field(default_factory=list)
+
+
+@dataclass
+class DeviceHealthSummary:
+    overall_score: float
+    overall_status: HealthStatus
+    category_summaries: List[CategorySummary]
+    critical_issues: List[str]
+    warning_issues: List[str]
+    recommendations: List[str]
+    risk_factors: List[str]
+    positive_aspects: List[str]
+    maintenance_tips: List[str]
+
+
+class DeviceStatusAnalyzer:
+    CATEGORY_WEIGHTS = {
+        "system_basic": 5,
+        "resource_usage": 10,
+        "interface": 8,
+        "routing": 7,
+        "protocol_ospf": 7,
+        "protocol_bgp": 7,
+        "protocol_isis": 7,
+        "l2_network": 6,
+        "security": 9,
+        "logs_alarms": 8,
+        "configuration": 6,
+        "diagnostic": 5,
+        "mpls_vpn": 6,
+        "qos": 5,
+    }
+    
+    CATEGORY_NAMES = {
+        "system_basic": "系统基础信息",
+        "resource_usage": "资源使用情况",
+        "interface": "接口状态",
+        "routing": "路由表",
+        "protocol_ospf": "OSPF协议",
+        "protocol_bgp": "BGP协议",
+        "protocol_isis": "IS-IS协议",
+        "l2_network": "二层网络",
+        "security": "安全配置",
+        "logs_alarms": "日志告警",
+        "configuration": "配置信息",
+        "diagnostic": "诊断信息",
+        "mpls_vpn": "MPLS/VPN",
+        "qos": "QoS信息",
+    }
+    
+    @classmethod
+    def analyze_report(cls, report: InspectionReport) -> DeviceHealthSummary:
+        results_by_category = {}
+        for result in report.results:
+            if result.category not in results_by_category:
+                results_by_category[result.category] = []
+            results_by_category[result.category].append(result)
+        
+        category_summaries = []
+        all_critical = []
+        all_warning = []
+        
+        for category, results in results_by_category.items():
+            cat_name = cls.CATEGORY_NAMES.get(category, category)
+            
+            passed = sum(1 for r in results if r.status == HealthStatus.NORMAL)
+            warning = sum(1 for r in results if r.status == HealthStatus.WARNING)
+            critical = sum(1 for r in results if r.status == HealthStatus.CRITICAL)
+            unknown = sum(1 for r in results if r.status == HealthStatus.UNKNOWN)
+            
+            if critical > 0:
+                cat_status = HealthStatus.CRITICAL
+            elif warning > 0:
+                cat_status = HealthStatus.WARNING
+            elif passed == len(results) and passed > 0:
+                cat_status = HealthStatus.NORMAL
+            else:
+                cat_status = HealthStatus.UNKNOWN
+            
+            critical_list = [f"[{r.item_name}] {r.summary}" for r in results if r.status == HealthStatus.CRITICAL]
+            warning_list = [f"[{r.item_name}] {r.summary}" for r in results if r.status == HealthStatus.WARNING]
+            
+            all_critical.extend(critical_list)
+            all_warning.extend(warning_list)
+            
+            category_summaries.append(CategorySummary(
+                category=category,
+                category_name=cat_name,
+                total_items=len(results),
+                passed_items=passed,
+                warning_items=warning,
+                critical_items=critical,
+                unknown_items=unknown,
+                category_status=cat_status,
+                critical_items_list=critical_list,
+                warning_items_list=warning_list
+            ))
+        
+        overall_score = cls._calculate_health_score(report, category_summaries)
+        
+        recommendations = cls._generate_recommendations(report, all_critical, all_warning, category_summaries)
+        risk_factors = cls._identify_risk_factors(report, all_critical, all_warning)
+        positive_aspects = cls._identify_positive_aspects(report, category_summaries)
+        maintenance_tips = cls._generate_maintenance_tips(report)
+        
+        return DeviceHealthSummary(
+            overall_score=overall_score,
+            overall_status=report.overall_status,
+            category_summaries=category_summaries,
+            critical_issues=all_critical,
+            warning_issues=all_warning,
+            recommendations=recommendations,
+            risk_factors=risk_factors,
+            positive_aspects=positive_aspects,
+            maintenance_tips=maintenance_tips
+        )
+    
+    @classmethod
+    def _calculate_health_score(cls, report: InspectionReport, 
+                                 category_summaries: List[CategorySummary]) -> float:
+        if report.total_items == 0:
+            return 0.0
+        
+        total_weight = 0
+        weighted_score = 0
+        
+        for summary in category_summaries:
+            weight = cls.CATEGORY_WEIGHTS.get(summary.category, 5)
+            total_weight += weight
+            
+            if summary.category_status == HealthStatus.NORMAL:
+                cat_score = 100.0
+            elif summary.category_status == HealthStatus.WARNING:
+                cat_score = 60.0
+            elif summary.category_status == HealthStatus.CRITICAL:
+                cat_score = 20.0
+            else:
+                cat_score = 50.0
+            
+            if summary.total_items > 0:
+                pass_rate = summary.passed_items / summary.total_items
+                cat_score = cat_score * 0.6 + pass_rate * 100 * 0.4
+            
+            weighted_score += cat_score * weight
+        
+        if total_weight > 0:
+            final_score = weighted_score / total_weight
+        else:
+            pass_rate = report.passed_items / report.total_items if report.total_items > 0 else 0
+            final_score = pass_rate * 100
+        
+        return round(final_score, 2)
+    
+    @classmethod
+    def _generate_recommendations(cls, report: InspectionReport,
+                                   critical_issues: List[str],
+                                   warning_issues: List[str],
+                                   category_summaries: List[CategorySummary]) -> List[str]:
+        recommendations = []
+        
+        for summary in category_summaries:
+            if summary.category_status == HealthStatus.CRITICAL:
+                recommendations.append(
+                    f"🔴 【紧急】{summary.category_name}存在严重问题，建议立即检查。"
+                    f"异常项: {summary.critical_items}/{summary.total_items}"
+                )
+                
+                for issue in summary.critical_items_list:
+                    recommendations.append(f"   - {issue}")
+        
+        for summary in category_summaries:
+            if summary.category_status == HealthStatus.WARNING:
+                recommendations.append(
+                    f"🟡 【警告】{summary.category_name}存在潜在问题，建议尽快排查。"
+                    f"警告项: {summary.warning_items}/{summary.total_items}"
+                )
+                
+                for issue in summary.warning_items_list[:3]:
+                    recommendations.append(f"   - {issue}")
+        
+        for result in report.results:
+            if result.item_name == "CPU利用率" and result.status in [HealthStatus.WARNING, HealthStatus.CRITICAL]:
+                recommendations.append(
+                    "💡 建议: CPU利用率过高，建议检查是否存在环路、广播风暴或异常进程。"
+                )
+            
+            if result.item_name == "内存利用率" and result.status in [HealthStatus.WARNING, HealthStatus.CRITICAL]:
+                recommendations.append(
+                    "💡 建议: 内存利用率过高，建议检查路由条目数量、BGP邻居数量等是否异常增长。"
+                )
+            
+            if "告警" in result.item_name and result.status in [HealthStatus.WARNING, HealthStatus.CRITICAL]:
+                recommendations.append(
+                    "💡 建议: 设备存在告警信息，请详细查看日志缓存和告警缓存，分析问题根源。"
+                )
+        
+        if not recommendations:
+            recommendations.append("✅ 设备运行状态良好，未发现需要立即处理的问题。")
+        
+        return recommendations
+    
+    @classmethod
+    def _identify_risk_factors(cls, report: InspectionReport,
+                                critical_issues: List[str],
+                                warning_issues: List[str]) -> List[str]:
+        risk_factors = []
+        
+        if critical_issues:
+            risk_factors.append(f"存在 {len(critical_issues)} 个严重问题，可能影响设备正常运行")
+        
+        if warning_issues:
+            risk_factors.append(f"存在 {len(warning_issues)} 个警告问题，可能存在潜在隐患")
+        
+        for result in report.results:
+            if result.item_name == "CPU利用率":
+                details = result.details
+                if details.get("current", 0) > 70 or details.get("max", 0) > 85:
+                    risk_factors.append("CPU利用率持续偏高，存在性能瓶颈风险")
+            
+            if result.item_name == "内存利用率":
+                details = result.details
+                if details.get("usage_percent", 0) > 75:
+                    risk_factors.append("内存利用率偏高，存在资源耗尽风险")
+        
+        for result in report.results:
+            if "告警" in result.item_name and result.status != HealthStatus.NORMAL:
+                risk_factors.append("设备存在未处理的告警信息")
+                break
+        
+        if not risk_factors:
+            risk_factors.append("未发现明显的风险因素")
+        
+        return risk_factors
+    
+    @classmethod
+    def _identify_positive_aspects(cls, report: InspectionReport,
+                                    category_summaries: List[CategorySummary]) -> List[str]:
+        positive = []
+        
+        normal_categories = [s for s in category_summaries if s.category_status == HealthStatus.NORMAL]
+        if normal_categories:
+            positive.append(
+                f"以下 {len(normal_categories)} 个类别运行状态正常: "
+                f"{', '.join([s.category_name for s in normal_categories])}"
+            )
+        
+        normal_rate = report.passed_items / report.total_items if report.total_items > 0 else 0
+        if normal_rate >= 0.9:
+            positive.append(f"巡检通过率较高 ({normal_rate*100:.1f}%)，设备整体健康状况良好")
+        
+        for result in report.results:
+            if result.item_name == "CPU利用率" and result.status == HealthStatus.NORMAL:
+                positive.append("CPU利用率在正常范围内")
+            
+            if result.item_name == "内存利用率" and result.status == HealthStatus.NORMAL:
+                positive.append("内存利用率在正常范围内")
+        
+        if not positive:
+            positive.append("设备状态需要关注")
+        
+        return positive
+    
+    @classmethod
+    def _generate_maintenance_tips(cls, report: InspectionReport) -> List[str]:
+        tips = [
+            "📅 定期巡检建议: 核心路由器建议每周巡检一次，关注CPU、内存、接口流量等关键指标",
+            "🔄 配置备份建议: 每次配置变更后及时备份配置，建议定期对比running-config和saved-config",
+            "📊 性能基线建议: 建立设备性能基线（CPU、内存、流量等），便于异常时对比分析",
+            "📝 日志管理建议: 配置日志服务器，集中收集设备日志，便于故障排查",
+            "⏰ 时间同步建议: 确保设备NTP配置正确，时间准确是故障排查的基础",
+            "🔒 安全加固建议: 定期检查ACL规则、SSH配置、在线用户等安全相关配置",
+        ]
+        
+        for result in report.results:
+            if result.item_name == "活动告警" and result.status != HealthStatus.NORMAL:
+                tips.append("⚠️ 当前存在活动告警，建议优先处理告警信息")
+            
+            if result.item_name == "配置差异" and "diff" in result.summary.lower():
+                tips.append("📋 存在未保存的配置变更，建议确认是否需要保存")
+        
+        return tips
+
+
 NE40E_INSPECTION_COMMANDS = {
     "system_basic": [
         InspectionItem(
@@ -1084,38 +1379,69 @@ class NE40EInspector:
 
 
 class ReportFormatter:
+    STATUS_COLORS = {
+        HealthStatus.NORMAL: "#28a745",
+        HealthStatus.WARNING: "#ffc107",
+        HealthStatus.CRITICAL: "#dc3545",
+        HealthStatus.UNKNOWN: "#6c757d",
+    }
+    
+    STATUS_BG_COLORS = {
+        HealthStatus.NORMAL: "#d4edda",
+        HealthStatus.WARNING: "#fff3cd",
+        HealthStatus.CRITICAL: "#f8d7da",
+        HealthStatus.UNKNOWN: "#e2e3e5",
+    }
+    
+    CATEGORY_NAMES = {
+        "system_basic": "系统基础信息",
+        "resource_usage": "资源使用情况",
+        "interface": "接口状态",
+        "routing": "路由表",
+        "protocol_ospf": "OSPF协议",
+        "protocol_bgp": "BGP协议",
+        "protocol_isis": "IS-IS协议",
+        "l2_network": "二层网络",
+        "security": "安全配置",
+        "logs_alarms": "日志告警",
+        "configuration": "配置信息",
+        "diagnostic": "诊断信息",
+        "mpls_vpn": "MPLS/VPN",
+        "qos": "QoS信息",
+    }
+    
     @staticmethod
-    def generate_html_report(report: InspectionReport) -> str:
-        status_colors = {
-            HealthStatus.NORMAL: "#28a745",
-            HealthStatus.WARNING: "#ffc107",
-            HealthStatus.CRITICAL: "#dc3545",
-            HealthStatus.UNKNOWN: "#6c757d",
-        }
+    def _get_score_color(score: float) -> str:
+        if score >= 80:
+            return "#28a745"
+        elif score >= 60:
+            return "#ffc107"
+        else:
+            return "#dc3545"
+    
+    @staticmethod
+    def _get_score_label(score: float) -> str:
+        if score >= 90:
+            return "优秀"
+        elif score >= 80:
+            return "良好"
+        elif score >= 70:
+            return "一般"
+        elif score >= 60:
+            return "较差"
+        else:
+            return "危险"
+    
+    @classmethod
+    def generate_html_report(cls, report: InspectionReport) -> str:
+        health_summary = DeviceStatusAnalyzer.analyze_report(report)
         
-        status_bg_colors = {
-            HealthStatus.NORMAL: "#d4edda",
-            HealthStatus.WARNING: "#fff3cd",
-            HealthStatus.CRITICAL: "#f8d7da",
-            HealthStatus.UNKNOWN: "#e2e3e5",
-        }
+        status_colors = cls.STATUS_COLORS
+        status_bg_colors = cls.STATUS_BG_COLORS
+        category_names = cls.CATEGORY_NAMES
         
-        category_names = {
-            "system_basic": "系统基础信息",
-            "resource_usage": "资源使用情况",
-            "interface": "接口状态",
-            "routing": "路由表",
-            "protocol_ospf": "OSPF协议",
-            "protocol_bgp": "BGP协议",
-            "protocol_isis": "IS-IS协议",
-            "l2_network": "二层网络",
-            "security": "安全配置",
-            "logs_alarms": "日志告警",
-            "configuration": "配置信息",
-            "diagnostic": "诊断信息",
-            "mpls_vpn": "MPLS/VPN",
-            "qos": "QoS信息",
-        }
+        score_color = cls._get_score_color(health_summary.overall_score)
+        score_label = cls._get_score_label(health_summary.overall_score)
         
         html = f"""
 <!DOCTYPE html>
@@ -1138,10 +1464,27 @@ class ReportFormatter:
         .info-card {{ background: #f8f9fa; padding: 15px; border-radius: 6px; border-left: 4px solid #2d5a87; }}
         .info-card .label {{ font-size: 12px; color: #6c757d; margin-bottom: 5px; }}
         .info-card .value {{ font-size: 16px; font-weight: bold; color: #1e3a5f; }}
-        .status-overview {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 15px; text-align: center; }}
+        .status-overview {{ display: grid; grid-template-columns: repeat(5, 1fr); gap: 15px; text-align: center; }}
         .status-card {{ padding: 20px; border-radius: 8px; }}
         .status-card .count {{ font-size: 32px; font-weight: bold; margin-bottom: 5px; }}
         .status-card .label {{ font-size: 14px; }}
+        .score-card {{ text-align: center; padding: 30px; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); border-radius: 12px; color: white; }}
+        .score-card .score {{ font-size: 64px; font-weight: bold; margin-bottom: 10px; }}
+        .score-card .score-label {{ font-size: 20px; opacity: 0.9; }}
+        .score-card .score-desc {{ font-size: 14px; opacity: 0.8; margin-top: 10px; }}
+        .two-column {{ display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }}
+        @media (max-width: 768px) {{ .two-column {{ grid-template-columns: 1fr; }} }}
+        .summary-box {{ background: #f8f9fa; border-radius: 8px; padding: 20px; }}
+        .summary-box h4 {{ margin-bottom: 15px; color: #1e3a5f; border-bottom: 1px solid #dee2e6; padding-bottom: 10px; }}
+        .summary-box ul {{ padding-left: 20px; }}
+        .summary-box li {{ margin-bottom: 10px; line-height: 1.6; }}
+        .summary-box .warning-text {{ color: #856404; }}
+        .summary-box .danger-text {{ color: #721c24; }}
+        .summary-box .success-text {{ color: #155724; }}
+        .category-table {{ width: 100%; border-collapse: collapse; }}
+        .category-table th, .category-table td {{ padding: 12px 15px; text-align: left; border-bottom: 1px solid #dee2e6; }}
+        .category-table th {{ background: #1e3a5f; color: white; font-weight: bold; }}
+        .category-table tr:hover {{ background: #f8f9fa; }}
         .table-container {{ overflow-x: auto; }}
         table {{ width: 100%; border-collapse: collapse; }}
         th, td {{ padding: 12px 15px; text-align: left; border-bottom: 1px solid #dee2e6; }}
@@ -1151,6 +1494,11 @@ class ReportFormatter:
         .footer {{ background: #f8f9fa; padding: 20px; text-align: center; color: #6c757d; font-size: 12px; border-radius: 0 0 8px 8px; }}
         .category-group {{ margin-bottom: 25px; }}
         .category-header {{ background: #e9ecef; padding: 10px 15px; border-radius: 6px; font-weight: bold; color: #495057; margin-bottom: 10px; }}
+        .alert-box {{ padding: 15px; border-radius: 6px; margin-bottom: 15px; border-left: 4px solid; }}
+        .alert-danger {{ background: #f8d7da; border-color: #dc3545; color: #721c24; }}
+        .alert-warning {{ background: #fff3cd; border-color: #ffc107; color: #856404; }}
+        .alert-info {{ background: #d1ecf1; border-color: #17a2b8; color: #0c5460; }}
+        .alert-success {{ background: #d4edda; border-color: #28a745; color: #155724; }}
     </style>
 </head>
 <body>
@@ -1192,7 +1540,16 @@ class ReportFormatter:
             </div>
             
             <div class="section">
-                <div class="section-title">📊 巡检状态概览</div>
+                <div class="section-title">📊 设备健康评分</div>
+                <div class="score-card">
+                    <div class="score" style="color: {score_color};">{health_summary.overall_score}</div>
+                    <div class="score-label">{score_label}</div>
+                    <div class="score-desc">基于 {report.total_items} 项巡检指标综合评估</div>
+                </div>
+            </div>
+            
+            <div class="section">
+                <div class="section-title">📈 巡检状态概览</div>
                 <div class="status-overview">
                     <div class="status-card" style="background: {status_bg_colors[HealthStatus.NORMAL]};">
                         <div class="count" style="color: {status_colors[HealthStatus.NORMAL]};">{report.passed_items}</div>
@@ -1206,6 +1563,10 @@ class ReportFormatter:
                         <div class="count" style="color: {status_colors[HealthStatus.CRITICAL]};">{report.critical_items}</div>
                         <div class="label" style="color: {status_colors[HealthStatus.CRITICAL]};">严重</div>
                     </div>
+                    <div class="status-card" style="background: {status_bg_colors[HealthStatus.UNKNOWN]};">
+                        <div class="count" style="color: {status_colors[HealthStatus.UNKNOWN]};">{report.total_items - report.passed_items - report.warning_items - report.critical_items}</div>
+                        <div class="label" style="color: {status_colors[HealthStatus.UNKNOWN]};">未知</div>
+                    </div>
                     <div class="status-card" style="background: {status_bg_colors[report.overall_status]};">
                         <div class="count" style="color: {status_colors[report.overall_status]};">{report.overall_status.value}</div>
                         <div class="label" style="color: {status_colors[report.overall_status]};">整体状态</div>
@@ -1214,7 +1575,134 @@ class ReportFormatter:
             </div>
             
             <div class="section">
-                <div class="section-title">📝 巡检详情</div>
+                <div class="section-title">📊 巡检类别状态汇总</div>
+                <div class="table-container">
+                    <table class="category-table">
+                        <thead>
+                            <tr>
+                                <th>类别名称</th>
+                                <th>巡检项数</th>
+                                <th>正常</th>
+                                <th>警告</th>
+                                <th>严重</th>
+                                <th>类别状态</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+"""
+        
+        for summary in health_summary.category_summaries:
+            cat_status_color = status_colors.get(summary.category_status, "#6c757d")
+            html += f"""
+                            <tr>
+                                <td><strong>{summary.category_name}</strong></td>
+                                <td>{summary.total_items}</td>
+                                <td style="color: {status_colors[HealthStatus.NORMAL]};">{summary.passed_items}</td>
+                                <td style="color: {status_colors[HealthStatus.WARNING]};">{summary.warning_items}</td>
+                                <td style="color: {status_colors[HealthStatus.CRITICAL]};">{summary.critical_items}</td>
+                                <td><span class="status-badge" style="background: {cat_status_color}; color: white;">{summary.category_status.value}</span></td>
+                            </tr>
+"""
+        
+        html += """
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+"""
+        
+        if health_summary.critical_issues or health_summary.warning_issues:
+            html += """
+            <div class="section">
+                <div class="section-title">🚨 问题汇总</div>
+"""
+            
+            if health_summary.critical_issues:
+                html += """
+                <div class="alert-box alert-danger">
+                    <strong>🔴 严重问题 (需要立即处理):</strong>
+                    <ul style="margin-top: 10px;">
+"""
+                for issue in health_summary.critical_issues[:10]:
+                    html += f"                        <li>{issue}</li>\n"
+                if len(health_summary.critical_issues) > 10:
+                    html += f"                        <li>... 还有 {len(health_summary.critical_issues) - 10} 个严重问题，请查看详情</li>\n"
+                html += """
+                    </ul>
+                </div>
+"""
+            
+            if health_summary.warning_issues:
+                html += """
+                <div class="alert-box alert-warning">
+                    <strong>🟡 警告问题 (建议尽快排查):</strong>
+                    <ul style="margin-top: 10px;">
+"""
+                for issue in health_summary.warning_issues[:10]:
+                    html += f"                        <li>{issue}</li>\n"
+                if len(health_summary.warning_issues) > 10:
+                    html += f"                        <li>... 还有 {len(health_summary.warning_issues) - 10} 个警告问题，请查看详情</li>\n"
+                html += """
+                    </ul>
+                </div>
+"""
+            
+            html += """
+            </div>
+"""
+        
+        if health_summary.recommendations:
+            html += f"""
+            <div class="section">
+                <div class="section-title">💡 处理建议</div>
+                <div class="summary-box">
+                    <ul>
+"""
+            for rec in health_summary.recommendations:
+                html += f"                        <li>{rec}</li>\n"
+            html += """
+                    </ul>
+                </div>
+            </div>
+"""
+        
+        html += f"""
+            <div class="section">
+                <div class="section-title">📋 设备状态综合评估</div>
+                <div class="two-column">
+                    <div class="summary-box">
+                        <h4>⚠️ 风险因素分析</h4>
+                        <ul>
+"""
+        for risk in health_summary.risk_factors:
+            html += f"                            <li class='warning-text'>{risk}</li>\n"
+        html += """
+                        </ul>
+                    </div>
+                    
+                    <div class="summary-box">
+                        <h4>✅ 设备亮点</h4>
+                        <ul>
+"""
+        for positive in health_summary.positive_aspects:
+            html += f"                            <li class='success-text'>{positive}</li>\n"
+        html += """
+                        </ul>
+                    </div>
+                </div>
+            </div>
+            
+            <div class="section">
+                <div class="section-title">🔧 日常维护建议</div>
+                <div class="summary-box">
+                    <ul>
+"""
+        for tip in health_summary.maintenance_tips:
+            html += f"                        <li>{tip}</li>\n"
+        html += """
+                    </ul>
+                </div>
+            </div>
 """
         
         results_by_category = {}
@@ -1222,6 +1710,11 @@ class ReportFormatter:
             if result.category not in results_by_category:
                 results_by_category[result.category] = []
             results_by_category[result.category].append(result)
+        
+        html += """
+            <div class="section">
+                <div class="section-title">📝 巡检详情</div>
+"""
         
         for category, category_results in results_by_category.items():
             cat_name = category_names.get(category, category)
@@ -1269,7 +1762,7 @@ class ReportFormatter:
         
         <div class="footer">
             <p>本报告由华为NE40E-X16巡检程序自动生成</p>
-            <p>生成时间: {report.inspection_time.strftime('%Y-%m-%d %H:%M:%S')} | 总巡检项: {report.total_items}</p>
+            <p>生成时间: {report.inspection_time.strftime('%Y-%m-%d %H:%M:%S')} | 总巡检项: {report.total_items} | 健康评分: {health_summary.overall_score}</p>
         </div>
     </div>
 </body>
@@ -1277,18 +1770,21 @@ class ReportFormatter:
 """
         return html
     
-    @staticmethod
-    def generate_text_report(report: InspectionReport) -> str:
+    @classmethod
+    def generate_text_report(cls, report: InspectionReport) -> str:
+        health_summary = DeviceStatusAnalyzer.analyze_report(report)
+        category_names = cls.CATEGORY_NAMES
+        
         lines = []
-        lines.append("=" * 60)
+        lines.append("=" * 70)
         lines.append("华为NE40E-X16 路由器深度巡检报告")
-        lines.append("=" * 60)
+        lines.append("=" * 70)
         lines.append(f"生成时间: {report.inspection_time.strftime('%Y-%m-%d %H:%M:%S')}")
         lines.append("")
         
-        lines.append("-" * 60)
-        lines.append("设备基本信息")
-        lines.append("-" * 60)
+        lines.append("-" * 70)
+        lines.append("【设备基本信息】")
+        lines.append("-" * 70)
         lines.append(f"  设备IP: {report.device_info.ip_address}")
         lines.append(f"  设备型号: {report.device_info.model or '未知'}")
         lines.append(f"  软件版本: {report.device_info.software_version or '未知'}")
@@ -1297,23 +1793,106 @@ class ReportFormatter:
         lines.append(f"  巡检耗时: {report.total_execution_time:.2f}秒")
         lines.append("")
         
-        lines.append("-" * 60)
-        lines.append("巡检状态概览")
-        lines.append("-" * 60)
+        lines.append("-" * 70)
+        lines.append("【设备健康评分】")
+        lines.append("-" * 70)
+        score_color = cls._get_score_color(health_summary.overall_score)
+        score_label = cls._get_score_label(health_summary.overall_score)
+        lines.append(f"  综合评分: {health_summary.overall_score} 分 ({score_label})")
+        lines.append(f"  评估依据: 基于 {report.total_items} 项巡检指标综合计算")
+        lines.append("")
+        
+        lines.append("-" * 70)
+        lines.append("【巡检状态概览】")
+        lines.append("-" * 70)
         lines.append(f"  总巡检项: {report.total_items}")
         lines.append(f"  正常项: {report.passed_items}")
         lines.append(f"  警告项: {report.warning_items}")
         lines.append(f"  严重项: {report.critical_items}")
+        lines.append(f"  未知项: {report.total_items - report.passed_items - report.warning_items - report.critical_items}")
         lines.append(f"  整体状态: {report.overall_status.value}")
         lines.append("")
         
-        lines.append("-" * 60)
-        lines.append("巡检详情")
-        lines.append("-" * 60)
+        lines.append("-" * 70)
+        lines.append("【巡检类别状态汇总】")
+        lines.append("-" * 70)
+        lines.append(f"{'类别名称':<20} {'总数':<6} {'正常':<6} {'警告':<6} {'严重':<6} {'状态'}")
+        lines.append("-" * 70)
+        for summary in health_summary.category_summaries:
+            lines.append(
+                f"{summary.category_name:<20} "
+                f"{summary.total_items:<6} "
+                f"{summary.passed_items:<6} "
+                f"{summary.warning_items:<6} "
+                f"{summary.critical_items:<6} "
+                f"{summary.category_status.value}"
+            )
+        lines.append("")
+        
+        if health_summary.critical_issues or health_summary.warning_issues:
+            lines.append("-" * 70)
+            lines.append("【问题汇总】")
+            lines.append("-" * 70)
+            
+            if health_summary.critical_issues:
+                lines.append("")
+                lines.append("🔴 【严重问题】需要立即处理:")
+                lines.append("-" * 50)
+                for i, issue in enumerate(health_summary.critical_issues[:10], 1):
+                    lines.append(f"  {i}. {issue}")
+                if len(health_summary.critical_issues) > 10:
+                    lines.append(f"  ... 还有 {len(health_summary.critical_issues) - 10} 个严重问题")
+            
+            if health_summary.warning_issues:
+                lines.append("")
+                lines.append("🟡 【警告问题】建议尽快排查:")
+                lines.append("-" * 50)
+                for i, issue in enumerate(health_summary.warning_issues[:10], 1):
+                    lines.append(f"  {i}. {issue}")
+                if len(health_summary.warning_issues) > 10:
+                    lines.append(f"  ... 还有 {len(health_summary.warning_issues) - 10} 个警告问题")
+            lines.append("")
+        
+        if health_summary.recommendations:
+            lines.append("-" * 70)
+            lines.append("【处理建议】")
+            lines.append("-" * 70)
+            for i, rec in enumerate(health_summary.recommendations, 1):
+                lines.append(f"  {i}. {rec}")
+            lines.append("")
+        
+        lines.append("-" * 70)
+        lines.append("【设备状态综合评估】")
+        lines.append("-" * 70)
+        
+        lines.append("")
+        lines.append("⚠️ 风险因素分析:")
+        lines.append("-" * 40)
+        for i, risk in enumerate(health_summary.risk_factors, 1):
+            lines.append(f"  {i}. {risk}")
+        
+        lines.append("")
+        lines.append("✅ 设备亮点:")
+        lines.append("-" * 40)
+        for i, positive in enumerate(health_summary.positive_aspects, 1):
+            lines.append(f"  {i}. {positive}")
+        lines.append("")
+        
+        lines.append("-" * 70)
+        lines.append("【日常维护建议】")
+        lines.append("-" * 70)
+        for i, tip in enumerate(health_summary.maintenance_tips, 1):
+            lines.append(f"  {i}. {tip}")
+        lines.append("")
+        
+        lines.append("-" * 70)
+        lines.append("【巡检详情】")
+        lines.append("-" * 70)
         
         for result in report.results:
             lines.append("")
             lines.append(f"【{result.item_name}】")
+            lines.append(f"  类别: {category_names.get(result.category, result.category)}")
             lines.append(f"  命令: {result.command}")
             lines.append(f"  状态: {result.status.value}")
             lines.append(f"  摘要: {result.summary}")
@@ -1321,24 +1900,27 @@ class ReportFormatter:
             
             if result.raw_output and len(result.raw_output.strip()) > 0:
                 lines.append(f"  输出预览:")
-                output_lines = result.raw_output.strip().split("\n")[:20]
+                output_lines = result.raw_output.strip().split("\n")[:15]
                 for line in output_lines:
                     lines.append(f"    {line}")
-                if len(result.raw_output.strip().split("\n")) > 20:
-                    lines.append(f"    ... (输出已截断，完整内容请查看附件)")
+                if len(result.raw_output.strip().split("\n")) > 15:
+                    lines.append(f"    ... (输出已截断，完整内容请查看HTML报告)")
             
             if result.error_message:
                 lines.append(f"  错误: {result.error_message}")
         
         lines.append("")
-        lines.append("=" * 60)
+        lines.append("=" * 70)
         lines.append("报告结束")
-        lines.append("=" * 60)
+        lines.append(f"健康评分: {health_summary.overall_score} 分 ({score_label})")
+        lines.append("=" * 70)
         
         return "\n".join(lines)
     
-    @staticmethod
-    def generate_json_report(report: InspectionReport) -> str:
+    @classmethod
+    def generate_json_report(cls, report: InspectionReport) -> str:
+        health_summary = DeviceStatusAnalyzer.analyze_report(report)
+        
         report_dict = {
             "device_info": {
                 "hostname": report.device_info.hostname,
@@ -1350,6 +1932,30 @@ class ReportFormatter:
             },
             "inspection_time": report.inspection_time.isoformat(),
             "total_execution_time": report.total_execution_time,
+            "health_summary": {
+                "overall_score": health_summary.overall_score,
+                "overall_status": health_summary.overall_status.value,
+                "score_label": cls._get_score_label(health_summary.overall_score),
+                "critical_issues": health_summary.critical_issues,
+                "warning_issues": health_summary.warning_issues,
+                "recommendations": health_summary.recommendations,
+                "risk_factors": health_summary.risk_factors,
+                "positive_aspects": health_summary.positive_aspects,
+                "maintenance_tips": health_summary.maintenance_tips,
+                "category_summaries": [
+                    {
+                        "category": s.category,
+                        "category_name": s.category_name,
+                        "total_items": s.total_items,
+                        "passed_items": s.passed_items,
+                        "warning_items": s.warning_items,
+                        "critical_items": s.critical_items,
+                        "unknown_items": s.unknown_items,
+                        "category_status": s.category_status.value,
+                    }
+                    for s in health_summary.category_summaries
+                ]
+            },
             "statistics": {
                 "total_items": report.total_items,
                 "passed_items": report.passed_items,
