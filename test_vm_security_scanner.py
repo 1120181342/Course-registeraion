@@ -9,9 +9,6 @@ from vm_security_scanner import (
     Vulnerability,
     ScanResult,
     RatingResult,
-    VMChange,
-    ComparisonReport,
-    ScanHistory,
     SeverityLevel,
     SecurityRating,
     VulnerabilityScanner,
@@ -474,7 +471,7 @@ class TestComparisonReport(unittest.TestCase):
         self.scanner = HighPerformanceScanner(max_workers=10)
         self.pool = VMCloudPool(vm_count=50)
     
-    def test_compare_with_history(self):
+    def test_compare_with_history_returns_dict(self):
         first_results = self.scanner.scan_all(self.pool.vms)
         first_timestamp = time.time()
         
@@ -490,92 +487,275 @@ class TestComparisonReport(unittest.TestCase):
             current_timestamp=second_timestamp
         )
         
-        self.assertEqual(report.total_vms, len(second_results))
-        self.assertEqual(report.scan_timestamp, second_timestamp)
-        self.assertEqual(report.previous_scan_timestamp, first_timestamp)
+        self.assertIsInstance(report, dict)
+        self.assertEqual(report["total_vms"], len(second_results))
+        self.assertEqual(report["scan_timestamp"], second_timestamp)
+        self.assertEqual(report["previous_scan_timestamp"], first_timestamp)
         
-        self.assertIsInstance(report.changed_vms, list)
-        self.assertIsInstance(report.improved_vms, list)
-        self.assertIsInstance(report.worsened_vms, list)
-        self.assertIsInstance(report.new_vms, list)
-        self.assertIsInstance(report.removed_vms, list)
+        self.assertIsInstance(report["changed_vms"], list)
+        self.assertIsInstance(report["improved_vms"], list)
+        self.assertIsInstance(report["worsened_vms"], list)
+        self.assertIsInstance(report["new_vms"], list)
+        self.assertIsInstance(report["removed_vms"], list)
         
-        self.assertIsInstance(report.changed_count, int)
-        self.assertIsInstance(report.improved_count, int)
-        self.assertIsInstance(report.worsened_count, int)
-        self.assertIsInstance(report.new_count, int)
-        self.assertIsInstance(report.removed_count, int)
-    
-    def test_vm_change_properties(self):
-        change = VMChange(
+        self.assertIsInstance(report["changed_count"], int)
+        self.assertIsInstance(report["improved_count"], int)
+        self.assertIsInstance(report["worsened_count"], int)
+        self.assertIsInstance(report["new_count"], int)
+        self.assertIsInstance(report["removed_count"], int)
+        
+        if report["changed_vms"]:
+            change = report["changed_vms"][0]
+            self.assertIsInstance(change, dict)
+            self.assertIn("vm_id", change)
+            self.assertIn("vm_name", change)
+            self.assertIn("previous_rating", change)
+            self.assertIn("current_rating", change)
+            self.assertIn("rating_changed", change)
+            self.assertIn("is_improved", change)
+            self.assertIn("is_worsened", change)
+
+
+class TestRatingResultCompareMethods(unittest.TestCase):
+    def test_compare_with_method_improved(self):
+        scan_result1 = ScanResult(
             vm_id="vm-0001",
             vm_name="测试服务器",
-            previous_rating=SecurityRating.LOW,
-            current_rating=SecurityRating.MEDIUM,
-            previous_risk_score=50.0,
-            current_risk_score=30.0,
-            previous_vulnerability_count=10,
-            current_vulnerability_count=5
+            scan_time=0.1,
+            vulnerabilities=[]
         )
         
-        self.assertTrue(change.rating_changed)
-        self.assertTrue(change.is_improved)
-        self.assertFalse(change.is_worsened)
-        self.assertEqual(change.risk_score_change, -20.0)
-        self.assertEqual(change.vulnerability_count_change, -5)
+        scan_result2 = ScanResult(
+            vm_id="vm-0001",
+            vm_name="测试服务器",
+            scan_time=0.1,
+            vulnerabilities=[]
+        )
+        
+        rating1 = RatingResult(
+            vm_id="vm-0001",
+            vm_name="测试服务器",
+            rating=SecurityRating.LOW,
+            risk_score=50.0,
+            critical_count=2,
+            high_count=3,
+            medium_count=2,
+            low_count=1,
+            total_vulnerabilities=8,
+            scan_result=scan_result1
+        )
+        
+        rating2 = RatingResult(
+            vm_id="vm-0001",
+            vm_name="测试服务器",
+            rating=SecurityRating.MEDIUM,
+            risk_score=30.0,
+            critical_count=0,
+            high_count=1,
+            medium_count=2,
+            low_count=1,
+            total_vulnerabilities=4,
+            scan_result=scan_result2
+        )
+        
+        change = rating2.compare_with(rating1)
+        
+        self.assertIsInstance(change, dict)
+        self.assertEqual(change["vm_id"], "vm-0001")
+        self.assertEqual(change["previous_rating"], "low")
+        self.assertEqual(change["current_rating"], "medium")
+        self.assertTrue(change["rating_changed"])
+        self.assertTrue(change["is_improved"])
+        self.assertFalse(change["is_worsened"])
+        self.assertEqual(change["risk_score_change"], -20.0)
+        self.assertEqual(change["vulnerability_count_change"], -4)
     
-    def test_vm_change_worsened(self):
-        change = VMChange(
+    def test_compare_with_method_worsened(self):
+        scan_result1 = ScanResult(
             vm_id="vm-0002",
             vm_name="测试服务器2",
-            previous_rating=SecurityRating.HIGH,
-            current_rating=SecurityRating.LOW,
-            previous_risk_score=5.0,
-            current_risk_score=50.0,
-            previous_vulnerability_count=1,
-            current_vulnerability_count=10
+            scan_time=0.1,
+            vulnerabilities=[]
         )
         
-        self.assertTrue(change.rating_changed)
-        self.assertFalse(change.is_improved)
-        self.assertTrue(change.is_worsened)
+        scan_result2 = ScanResult(
+            vm_id="vm-0002",
+            vm_name="测试服务器2",
+            scan_time=0.1,
+            vulnerabilities=[]
+        )
+        
+        rating1 = RatingResult(
+            vm_id="vm-0002",
+            vm_name="测试服务器2",
+            rating=SecurityRating.HIGH,
+            risk_score=5.0,
+            critical_count=0,
+            high_count=0,
+            medium_count=0,
+            low_count=1,
+            total_vulnerabilities=1,
+            scan_result=scan_result1
+        )
+        
+        rating2 = RatingResult(
+            vm_id="vm-0002",
+            vm_name="测试服务器2",
+            rating=SecurityRating.LOW,
+            risk_score=50.0,
+            critical_count=2,
+            high_count=3,
+            medium_count=2,
+            low_count=3,
+            total_vulnerabilities=10,
+            scan_result=scan_result2
+        )
+        
+        change = rating2.compare_with(rating1)
+        
+        self.assertTrue(change["rating_changed"])
+        self.assertFalse(change["is_improved"])
+        self.assertTrue(change["is_worsened"])
     
-    def test_vm_change_no_rating_change(self):
-        change = VMChange(
+    def test_compare_with_method_no_rating_change(self):
+        scan_result1 = ScanResult(
             vm_id="vm-0003",
             vm_name="测试服务器3",
-            previous_rating=SecurityRating.MEDIUM,
-            current_rating=SecurityRating.MEDIUM,
-            previous_risk_score=25.0,
-            current_risk_score=25.0,
-            previous_vulnerability_count=5,
-            current_vulnerability_count=5
+            scan_time=0.1,
+            vulnerabilities=[]
         )
         
-        self.assertFalse(change.rating_changed)
-        self.assertFalse(change.is_improved)
-        self.assertFalse(change.is_worsened)
+        scan_result2 = ScanResult(
+            vm_id="vm-0003",
+            vm_name="测试服务器3",
+            scan_time=0.1,
+            vulnerabilities=[]
+        )
+        
+        rating1 = RatingResult(
+            vm_id="vm-0003",
+            vm_name="测试服务器3",
+            rating=SecurityRating.MEDIUM,
+            risk_score=25.0,
+            critical_count=0,
+            high_count=1,
+            medium_count=2,
+            low_count=1,
+            total_vulnerabilities=4,
+            scan_result=scan_result1
+        )
+        
+        rating2 = RatingResult(
+            vm_id="vm-0003",
+            vm_name="测试服务器3",
+            rating=SecurityRating.MEDIUM,
+            risk_score=25.0,
+            critical_count=0,
+            high_count=1,
+            medium_count=2,
+            low_count=1,
+            total_vulnerabilities=4,
+            scan_result=scan_result2
+        )
+        
+        change = rating2.compare_with(rating1)
+        
+        self.assertFalse(change["rating_changed"])
+        self.assertFalse(change["is_improved"])
+        self.assertFalse(change["is_worsened"])
+    
+    def test_compare_with_method_different_vm_id(self):
+        scan_result1 = ScanResult(
+            vm_id="vm-0001",
+            vm_name="测试服务器1",
+            scan_time=0.1,
+            vulnerabilities=[]
+        )
+        
+        scan_result2 = ScanResult(
+            vm_id="vm-0002",
+            vm_name="测试服务器2",
+            scan_time=0.1,
+            vulnerabilities=[]
+        )
+        
+        rating1 = RatingResult(
+            vm_id="vm-0001",
+            vm_name="测试服务器1",
+            rating=SecurityRating.HIGH,
+            risk_score=5.0,
+            critical_count=0,
+            high_count=0,
+            medium_count=0,
+            low_count=1,
+            total_vulnerabilities=1,
+            scan_result=scan_result1
+        )
+        
+        rating2 = RatingResult(
+            vm_id="vm-0002",
+            vm_name="测试服务器2",
+            rating=SecurityRating.LOW,
+            risk_score=50.0,
+            critical_count=2,
+            high_count=3,
+            medium_count=2,
+            low_count=3,
+            total_vulnerabilities=10,
+            scan_result=scan_result2
+        )
+        
+        change = rating2.compare_with(rating1)
+        
+        self.assertEqual(change, {})
 
 
-class TestScanHistory(unittest.TestCase):
+class TestRatingResultSerialization(unittest.TestCase):
     def setUp(self):
         self.scanner = HighPerformanceScanner(max_workers=10)
         self.pool = VMCloudPool(vm_count=20)
     
-    def test_create_scan_history(self):
+    def test_to_dict_method(self):
         results = self.scanner.scan_all(self.pool.vms)
         
-        history = self.scanner.create_scan_history(results)
-        
-        self.assertIsInstance(history, ScanHistory)
-        self.assertEqual(len(history.results), len(results))
-        self.assertIsInstance(history.timestamp, float)
+        for vm_id, rating in results.items():
+            rating_dict = rating.to_dict()
+            
+            self.assertIsInstance(rating_dict, dict)
+            self.assertEqual(rating_dict["vm_id"], vm_id)
+            self.assertEqual(rating_dict["vm_name"], rating.vm_name)
+            self.assertEqual(rating_dict["rating"], rating.rating.value)
+            self.assertEqual(rating_dict["risk_score"], rating.risk_score)
+            self.assertEqual(rating_dict["critical_count"], rating.critical_count)
+            self.assertEqual(rating_dict["high_count"], rating.high_count)
+            self.assertEqual(rating_dict["medium_count"], rating.medium_count)
+            self.assertEqual(rating_dict["low_count"], rating.low_count)
+            self.assertEqual(rating_dict["total_vulnerabilities"], rating.total_vulnerabilities)
+            self.assertIn("vulnerability_ids", rating_dict)
     
-    def test_scan_history_to_dict(self):
+    def test_from_dict_method(self):
         results = self.scanner.scan_all(self.pool.vms)
-        history = self.scanner.create_scan_history(results)
         
-        history_dict = history.to_dict()
+        for vm_id, original_rating in results.items():
+            rating_dict = original_rating.to_dict()
+            
+            restored_rating = RatingResult.from_dict(rating_dict, VULNERABILITY_DATABASE)
+            
+            self.assertIsInstance(restored_rating, RatingResult)
+            self.assertEqual(restored_rating.vm_id, original_rating.vm_id)
+            self.assertEqual(restored_rating.vm_name, original_rating.vm_name)
+            self.assertEqual(restored_rating.rating, original_rating.rating)
+            self.assertEqual(restored_rating.risk_score, original_rating.risk_score)
+            self.assertEqual(restored_rating.critical_count, original_rating.critical_count)
+            self.assertEqual(restored_rating.high_count, original_rating.high_count)
+            self.assertEqual(restored_rating.medium_count, original_rating.medium_count)
+            self.assertEqual(restored_rating.low_count, original_rating.low_count)
+            self.assertEqual(restored_rating.total_vulnerabilities, original_rating.total_vulnerabilities)
+    
+    def test_create_scan_history_dict(self):
+        results = self.scanner.scan_all(self.pool.vms)
+        
+        history_dict = self.scanner.create_scan_history_dict(results)
         
         self.assertIsInstance(history_dict, dict)
         self.assertIn("timestamp", history_dict)
@@ -594,20 +774,22 @@ class TestScanHistory(unittest.TestCase):
             self.assertIn("total_vulnerabilities", rating_data)
             self.assertIn("vulnerability_ids", rating_data)
     
-    def test_scan_history_from_dict(self):
+    def test_restore_results_from_dict(self):
         results = self.scanner.scan_all(self.pool.vms)
-        history = self.scanner.create_scan_history(results)
-        history_dict = history.to_dict()
         
-        restored_history = ScanHistory.from_dict(history_dict, VULNERABILITY_DATABASE)
+        history_dict = self.scanner.create_scan_history_dict(results)
         
-        self.assertIsInstance(restored_history, ScanHistory)
-        self.assertEqual(restored_history.timestamp, history_dict["timestamp"])
-        self.assertEqual(len(restored_history.results), len(history_dict["results"]))
+        restored_results = HighPerformanceScanner.restore_results_from_dict(
+            history_dict,
+            VULNERABILITY_DATABASE
+        )
+        
+        self.assertIsInstance(restored_results, dict)
+        self.assertEqual(len(restored_results), len(history_dict["results"]))
         
         for vm_id, original_rating in results.items():
-            self.assertIn(vm_id, restored_history.results)
-            restored_rating = restored_history.results[vm_id]
+            self.assertIn(vm_id, restored_results)
+            restored_rating = restored_results[vm_id]
             self.assertEqual(restored_rating.vm_id, original_rating.vm_id)
             self.assertEqual(restored_rating.vm_name, original_rating.vm_name)
             self.assertEqual(restored_rating.rating, original_rating.rating)

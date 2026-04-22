@@ -114,141 +114,88 @@ class RatingResult:
         }
         return descriptions.get(self.rating, "未知")
 
-
-@dataclass
-class VMChange:
-    vm_id: str
-    vm_name: str
-    previous_rating: Optional[SecurityRating] = None
-    current_rating: Optional[SecurityRating] = None
-    previous_risk_score: float = 0.0
-    current_risk_score: float = 0.0
-    previous_vulnerability_count: int = 0
-    current_vulnerability_count: int = 0
-    new_vulnerabilities: List[Vulnerability] = field(default_factory=list)
-    fixed_vulnerabilities: List[Vulnerability] = field(default_factory=list)
-    
-    @property
-    def rating_changed(self) -> bool:
-        return self.previous_rating != self.current_rating
-    
-    @property
-    def risk_score_change(self) -> float:
-        return self.current_risk_score - self.previous_risk_score
-    
-    @property
-    def vulnerability_count_change(self) -> int:
-        return self.current_vulnerability_count - self.previous_vulnerability_count
-    
-    @property
-    def is_improved(self) -> bool:
-        if self.previous_rating is None or self.current_rating is None:
-            return False
+    def compare_with(self, other: 'RatingResult') -> Dict[str, Any]:
+        if self.vm_id != other.vm_id:
+            return {}
+        
         rating_order = {SecurityRating.LOW: 0, SecurityRating.MEDIUM: 1, SecurityRating.HIGH: 2}
-        return rating_order.get(self.current_rating, -1) > rating_order.get(self.previous_rating, -1)
-    
-    @property
-    def is_worsened(self) -> bool:
-        if self.previous_rating is None or self.current_rating is None:
-            return False
-        rating_order = {SecurityRating.LOW: 0, SecurityRating.MEDIUM: 1, SecurityRating.HIGH: 2}
-        return rating_order.get(self.current_rating, -1) < rating_order.get(self.previous_rating, -1)
+        
+        self_vuln_ids = set()
+        if self.scan_result:
+            self_vuln_ids = set(v.id for v in self.scan_result.vulnerabilities)
+        
+        other_vuln_ids = set()
+        if other.scan_result:
+            other_vuln_ids = set(v.id for v in other.scan_result.vulnerabilities)
+        
+        new_vuln_ids = self_vuln_ids - other_vuln_ids
+        fixed_vuln_ids = other_vuln_ids - self_vuln_ids
+        
+        self_rating_order = rating_order.get(self.rating, -1)
+        other_rating_order = rating_order.get(other.rating, -1)
+        
+        return {
+            "vm_id": self.vm_id,
+            "vm_name": self.vm_name,
+            "previous_rating": other.rating.value if other.rating else None,
+            "current_rating": self.rating.value if self.rating else None,
+            "previous_risk_score": other.risk_score,
+            "current_risk_score": self.risk_score,
+            "previous_vulnerability_count": other.total_vulnerabilities,
+            "current_vulnerability_count": self.total_vulnerabilities,
+            "risk_score_change": self.risk_score - other.risk_score,
+            "vulnerability_count_change": self.total_vulnerabilities - other.total_vulnerabilities,
+            "rating_changed": self.rating != other.rating,
+            "is_improved": self_rating_order > other_rating_order,
+            "is_worsened": self_rating_order < other_rating_order,
+            "new_vulnerability_ids": list(new_vuln_ids),
+            "fixed_vulnerability_ids": list(fixed_vuln_ids),
+        }
 
-
-@dataclass
-class ComparisonReport:
-    scan_timestamp: float
-    previous_scan_timestamp: float
-    total_vms: int
-    changed_vms: List[VMChange] = field(default_factory=list)
-    improved_vms: List[VMChange] = field(default_factory=list)
-    worsened_vms: List[VMChange] = field(default_factory=list)
-    new_vms: List[str] = field(default_factory=list)
-    removed_vms: List[str] = field(default_factory=list)
-    
-    @property
-    def improved_count(self) -> int:
-        return len(self.improved_vms)
-    
-    @property
-    def worsened_count(self) -> int:
-        return len(self.worsened_vms)
-    
-    @property
-    def changed_count(self) -> int:
-        return len(self.changed_vms)
-    
-    @property
-    def new_count(self) -> int:
-        return len(self.new_vms)
-    
-    @property
-    def removed_count(self) -> int:
-        return len(self.removed_vms)
-
-
-@dataclass
-class ScanHistory:
-    timestamp: float
-    results: Dict[str, RatingResult] = field(default_factory=dict)
-    
     def to_dict(self) -> Dict[str, Any]:
         return {
-            "timestamp": self.timestamp,
-            "results": {
-                vm_id: {
-                    "vm_id": rating.vm_id,
-                    "vm_name": rating.vm_name,
-                    "rating": rating.rating.value,
-                    "risk_score": rating.risk_score,
-                    "critical_count": rating.critical_count,
-                    "high_count": rating.high_count,
-                    "medium_count": rating.medium_count,
-                    "low_count": rating.low_count,
-                    "total_vulnerabilities": rating.total_vulnerabilities,
-                    "vulnerability_ids": [v.id for v in rating.scan_result.vulnerabilities] if rating.scan_result else [],
-                }
-                for vm_id, rating in self.results.items()
-            }
+            "vm_id": self.vm_id,
+            "vm_name": self.vm_name,
+            "rating": self.rating.value,
+            "risk_score": self.risk_score,
+            "critical_count": self.critical_count,
+            "high_count": self.high_count,
+            "medium_count": self.medium_count,
+            "low_count": self.low_count,
+            "total_vulnerabilities": self.total_vulnerabilities,
+            "vulnerability_ids": [v.id for v in self.scan_result.vulnerabilities] if self.scan_result else [],
         }
-    
+
     @classmethod
-    def from_dict(cls, data: Dict[str, Any], vulnerability_db: Dict[str, List[Vulnerability]]) -> 'ScanHistory':
-        results = {}
+    def from_dict(cls, data: Dict[str, Any], vulnerability_db: Dict[str, List[Vulnerability]]) -> 'RatingResult':
         all_vulnerabilities = {}
         for category, vulns in vulnerability_db.items():
             for vuln in vulns:
                 all_vulnerabilities[vuln.id] = vuln
         
-        for vm_id, rating_data in data.get("results", {}).items():
-            rating = SecurityRating(rating_data["rating"])
-            vulnerability_ids = rating_data.get("vulnerability_ids", [])
-            vulnerabilities = [all_vulnerabilities[vuln_id] for vuln_id in vulnerability_ids if vuln_id in all_vulnerabilities]
-            
-            scan_result = ScanResult(
-                vm_id=rating_data["vm_id"],
-                vm_name=rating_data["vm_name"],
-                scan_time=0,
-                vulnerabilities=vulnerabilities,
-                scan_status="completed"
-            )
-            
-            results[vm_id] = RatingResult(
-                vm_id=rating_data["vm_id"],
-                vm_name=rating_data["vm_name"],
-                rating=rating,
-                risk_score=rating_data["risk_score"],
-                critical_count=rating_data["critical_count"],
-                high_count=rating_data["high_count"],
-                medium_count=rating_data["medium_count"],
-                low_count=rating_data["low_count"],
-                total_vulnerabilities=rating_data["total_vulnerabilities"],
-                scan_result=scan_result
-            )
+        rating = SecurityRating(data["rating"])
+        vulnerability_ids = data.get("vulnerability_ids", [])
+        vulnerabilities = [all_vulnerabilities[vuln_id] for vuln_id in vulnerability_ids if vuln_id in all_vulnerabilities]
+        
+        scan_result = ScanResult(
+            vm_id=data["vm_id"],
+            vm_name=data["vm_name"],
+            scan_time=0,
+            vulnerabilities=vulnerabilities,
+            scan_status="completed"
+        )
         
         return cls(
-            timestamp=data.get("timestamp", time.time()),
-            results=results
+            vm_id=data["vm_id"],
+            vm_name=data["vm_name"],
+            rating=rating,
+            risk_score=data["risk_score"],
+            critical_count=data["critical_count"],
+            high_count=data["high_count"],
+            medium_count=data["medium_count"],
+            low_count=data["low_count"],
+            total_vulnerabilities=data["total_vulnerabilities"],
+            scan_result=scan_result
         )
 
 
@@ -912,15 +859,15 @@ class HighPerformanceScanner:
         previous_results: Dict[str, RatingResult],
         previous_timestamp: float,
         current_timestamp: Optional[float] = None
-    ) -> ComparisonReport:
+    ) -> Dict[str, Any]:
         if current_timestamp is None:
             current_timestamp = time.time()
         
-        report = ComparisonReport(
-            scan_timestamp=current_timestamp,
-            previous_scan_timestamp=previous_timestamp,
-            total_vms=len(current_results)
-        )
+        changed_vms = []
+        improved_vms = []
+        worsened_vms = []
+        new_vms = []
+        removed_vms = []
         
         all_vm_ids = set(current_results.keys()) | set(previous_results.keys())
         
@@ -929,58 +876,69 @@ class HighPerformanceScanner:
             previous = previous_results.get(vm_id)
             
             if current is None:
-                report.removed_vms.append(vm_id)
+                removed_vms.append(vm_id)
                 continue
             
             if previous is None:
-                report.new_vms.append(vm_id)
+                new_vms.append(vm_id)
                 continue
             
-            change = VMChange(
-                vm_id=vm_id,
-                vm_name=current.vm_name,
-                previous_rating=previous.rating,
-                current_rating=current.rating,
-                previous_risk_score=previous.risk_score,
-                current_risk_score=current.risk_score,
-                previous_vulnerability_count=previous.total_vulnerabilities,
-                current_vulnerability_count=current.total_vulnerabilities
-            )
+            change = current.compare_with(previous)
             
-            previous_vuln_ids = set()
-            if previous.scan_result:
-                previous_vuln_ids = set(v.id for v in previous.scan_result.vulnerabilities)
+            if change["rating_changed"] or change["new_vulnerability_ids"] or change["fixed_vulnerability_ids"]:
+                changed_vms.append(change)
             
-            current_vuln_ids = set()
-            if current.scan_result:
-                current_vuln_ids = set(v.id for v in current.scan_result.vulnerabilities)
+            if change["is_improved"]:
+                improved_vms.append(change)
             
-            all_vulns = {}
-            for category, vulns in VULNERABILITY_DATABASE.items():
-                for vuln in vulns:
-                    all_vulns[vuln.id] = vuln
-            
-            new_vuln_ids = current_vuln_ids - previous_vuln_ids
-            fixed_vuln_ids = previous_vuln_ids - current_vuln_ids
-            
-            change.new_vulnerabilities = [all_vulns[vuln_id] for vuln_id in new_vuln_ids if vuln_id in all_vulns]
-            change.fixed_vulnerabilities = [all_vulns[vuln_id] for vuln_id in fixed_vuln_ids if vuln_id in all_vulns]
-            
-            if change.rating_changed or change.new_vulnerabilities or change.fixed_vulnerabilities:
-                report.changed_vms.append(change)
-            
-            if change.is_improved:
-                report.improved_vms.append(change)
-            
-            if change.is_worsened:
-                report.worsened_vms.append(change)
+            if change["is_worsened"]:
+                worsened_vms.append(change)
         
-        return report
+        return {
+            "scan_timestamp": current_timestamp,
+            "previous_scan_timestamp": previous_timestamp,
+            "total_vms": len(current_results),
+            "changed_vms": changed_vms,
+            "improved_vms": improved_vms,
+            "worsened_vms": worsened_vms,
+            "new_vms": new_vms,
+            "removed_vms": removed_vms,
+            "changed_count": len(changed_vms),
+            "improved_count": len(improved_vms),
+            "worsened_count": len(worsened_vms),
+            "new_count": len(new_vms),
+            "removed_count": len(removed_vms),
+        }
 
-    def create_scan_history(self, results: Dict[str, RatingResult], timestamp: Optional[float] = None) -> ScanHistory:
+    def create_scan_history_dict(
+        self, 
+        results: Dict[str, RatingResult], 
+        timestamp: Optional[float] = None
+    ) -> Dict[str, Any]:
         if timestamp is None:
             timestamp = time.time()
-        return ScanHistory(timestamp=timestamp, results=results)
+        
+        return {
+            "timestamp": timestamp,
+            "results": {
+                vm_id: rating.to_dict()
+                for vm_id, rating in results.items()
+            }
+        }
+
+    @classmethod
+    def restore_results_from_dict(
+        cls, 
+        history_dict: Dict[str, Any],
+        vulnerability_db: Dict[str, List[Vulnerability]]
+    ) -> Dict[str, RatingResult]:
+        results = {}
+        results_dict = history_dict.get("results", {})
+        
+        for vm_id, rating_data in results_dict.items():
+            results[vm_id] = RatingResult.from_dict(rating_data, vulnerability_db)
+        
+        return results
 
 
 def benchmark_scanner(vm_count: int = 1000, max_workers: int = 50) -> Dict[str, Any]:
@@ -1172,41 +1130,65 @@ def benchmark_advanced_features(vm_count: int = 500, max_workers: int = 30) -> D
     )
     
     print(f"\n【对比报告】")
-    print(f"  总虚拟机数: {comparison_report.total_vms}")
-    print(f"  发生变化的虚拟机: {comparison_report.changed_count} 台")
-    print(f"  安全评级提升: {comparison_report.improved_count} 台")
-    print(f"  安全评级下降: {comparison_report.worsened_count} 台")
-    print(f"  新增虚拟机: {comparison_report.new_count} 台")
-    print(f"  移除虚拟机: {comparison_report.removed_count} 台")
+    print(f"  总虚拟机数: {comparison_report['total_vms']}")
+    print(f"  发生变化的虚拟机: {comparison_report['changed_count']} 台")
+    print(f"  安全评级提升: {comparison_report['improved_count']} 台")
+    print(f"  安全评级下降: {comparison_report['worsened_count']} 台")
+    print(f"  新增虚拟机: {comparison_report['new_count']} 台")
+    print(f"  移除虚拟机: {comparison_report['removed_count']} 台")
     
-    if comparison_report.changed_vms:
+    if comparison_report['changed_vms']:
         print(f"\n【变化详情示例】")
-        sample_changes = comparison_report.changed_vms[:3]
+        sample_changes = comparison_report['changed_vms'][:3]
         for i, change in enumerate(sample_changes, 1):
-            print(f"\n  虚拟机 {i}: {change.vm_name} ({change.vm_id})")
-            if change.previous_rating and change.current_rating:
-                print(f"    评级变化: {change.previous_rating.value.upper()} → {change.current_rating.value.upper()}")
-            print(f"    风险分数变化: {change.previous_risk_score:.1f} → {change.current_risk_score:.1f}")
-            print(f"    漏洞数量变化: {change.previous_vulnerability_count} → {change.current_vulnerability_count}")
-            if change.new_vulnerabilities:
-                print(f"    新增漏洞: {len(change.new_vulnerabilities)} 个")
-                for vuln in change.new_vulnerabilities[:2]:
-                    print(f"      - [{vuln.severity.value.upper()}] {vuln.name}")
-            if change.fixed_vulnerabilities:
-                print(f"    已修复漏洞: {len(change.fixed_vulnerabilities)} 个")
-                for vuln in change.fixed_vulnerabilities[:2]:
-                    print(f"      - [{vuln.severity.value.upper()}] {vuln.name}")
+            print(f"\n  虚拟机 {i}: {change['vm_name']} ({change['vm_id']})")
+            if change['previous_rating'] and change['current_rating']:
+                print(f"    评级变化: {change['previous_rating'].upper()} → {change['current_rating'].upper()}")
+            print(f"    风险分数变化: {change['previous_risk_score']:.1f} → {change['current_risk_score']:.1f}")
+            print(f"    漏洞数量变化: {change['previous_vulnerability_count']} → {change['current_vulnerability_count']}")
+            if change['new_vulnerability_ids']:
+                print(f"    新增漏洞: {len(change['new_vulnerability_ids'])} 个")
+                for vuln_id in change['new_vulnerability_ids'][:2]:
+                    vuln = None
+                    for category, vulns in VULNERABILITY_DATABASE.items():
+                        for v in vulns:
+                            if v.id == vuln_id:
+                                vuln = v
+                                break
+                        if vuln:
+                            break
+                    if vuln:
+                        print(f"      - [{vuln.severity.value.upper()}] {vuln.name}")
+            if change['fixed_vulnerability_ids']:
+                print(f"    已修复漏洞: {len(change['fixed_vulnerability_ids'])} 个")
+                for vuln_id in change['fixed_vulnerability_ids'][:2]:
+                    vuln = None
+                    for category, vulns in VULNERABILITY_DATABASE.items():
+                        for v in vulns:
+                            if v.id == vuln_id:
+                                vuln = v
+                                break
+                        if vuln:
+                            break
+                    if vuln:
+                        print(f"      - [{vuln.severity.value.upper()}] {vuln.name}")
     
     print(f"\n{'='*60}")
     print("步骤5: 保存扫描历史...")
     
-    first_history = scanner.create_scan_history(first_results, first_timestamp)
-    second_history = scanner.create_scan_history(second_results, second_timestamp)
+    first_history_dict = scanner.create_scan_history_dict(first_results, first_timestamp)
+    second_history_dict = scanner.create_scan_history_dict(second_results, second_timestamp)
     
-    first_history_dict = first_history.to_dict()
     print(f"  ✓ 第一次扫描历史已序列化为字典")
     print(f"    时间戳: {first_history_dict['timestamp']}")
     print(f"    包含虚拟机: {len(first_history_dict['results'])} 台")
+    
+    print(f"\n  ✓ 从字典恢复扫描历史示例:")
+    restored_results = HighPerformanceScanner.restore_results_from_dict(
+        first_history_dict,
+        VULNERABILITY_DATABASE
+    )
+    print(f"    恢复虚拟机数量: {len(restored_results)} 台")
     
     print(f"\n{'='*60}")
     print("高级功能演示完成")
@@ -1228,6 +1210,22 @@ def benchmark_advanced_features(vm_count: int = 500, max_workers: int = 30) -> D
     print("   - 定期安全审计时")
     print("   - 漏洞修复验证时")
     print("   - 生成安全趋势报告时")
+    print("")
+    print("【API使用示例】")
+    print("-" * 60)
+    print("1. 分批扫描:")
+    print("   results = scanner.scan_all_in_batches(vms, batch_size=200)")
+    print("")
+    print("2. 优先级排序:")
+    print("   prioritized_vms = scanner.prioritize_vms(vms, previous_results)")
+    print("")
+    print("3. 历史对比:")
+    print("   report = scanner.compare_with_history(current, previous, prev_timestamp)")
+    print("   print(report['improved_count'])  # 评级提升的虚拟机数")
+    print("")
+    print("4. 序列化/反序列化:")
+    print("   history_dict = scanner.create_scan_history_dict(results)")
+    print("   restored = HighPerformanceScanner.restore_results_from_dict(history_dict, VULNERABILITY_DATABASE)")
     print("")
     print("【重要提醒】")
     print("-" * 60)
