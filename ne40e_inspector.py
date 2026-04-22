@@ -46,12 +46,18 @@ class HealthStatus(Enum):
 
 @dataclass
 class InspectionItem:
+    MAX_TIMEOUT = 60
+    
     name: str
     command: str
     category: str
     description: str
     expected_status: str = ""
     timeout: int = 30
+    
+    def __post_init__(self):
+        if self.timeout > self.MAX_TIMEOUT:
+            self.timeout = self.MAX_TIMEOUT
 
 
 @dataclass
@@ -839,8 +845,8 @@ NE40E_INSPECTION_COMMANDS = {
             name="诊断信息",
             command="display diagnostic-information",
             category="diagnostic",
-            description="采集诊断信息(此命令可能耗时较长)",
-            timeout=120
+            description="采集诊断信息(超时限制: 60秒)",
+            timeout=60
         ),
     ],
     
@@ -895,13 +901,15 @@ NE40E_INSPECTION_COMMANDS = {
 
 
 class SSHConnection:
+    MAX_COMMAND_TIMEOUT = 60
+    
     def __init__(self, host: str, username: str, password: str, 
                  port: int = 22, timeout: int = 30):
         self.host = host
         self.username = username
         self.password = password
         self.port = port
-        self.timeout = timeout
+        self.timeout = min(timeout, self.MAX_COMMAND_TIMEOUT)
         self.ssh_client = None
         self.shell = None
         self._lock = threading.Lock()
@@ -967,8 +975,10 @@ class SSHConnection:
         if not self.shell:
             raise ConnectionError("SSH连接未建立")
         
+        effective_timeout = min(timeout, self.MAX_COMMAND_TIMEOUT)
+        
         original_timeout = self.shell.gettimeout()
-        self.shell.settimeout(timeout)
+        self.shell.settimeout(effective_timeout)
         
         try:
             output = self._send_command(command)
