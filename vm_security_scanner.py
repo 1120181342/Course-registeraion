@@ -1,0 +1,829 @@
+import sys
+import os
+import threading
+import time
+import random
+import json
+from enum import Enum
+from dataclasses import dataclass, field
+from typing import List, Dict, Optional, Any
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from collections import defaultdict
+
+
+class SeverityLevel(Enum):
+    CRITICAL = "critical"
+    HIGH = "high"
+    MEDIUM = "medium"
+    LOW = "low"
+    INFO = "info"
+
+
+class SecurityRating(Enum):
+    HIGH = "high"
+    MEDIUM = "medium"
+    LOW = "low"
+
+
+@dataclass
+class Vulnerability:
+    id: str
+    name: str
+    description: str
+    severity: SeverityLevel
+    category: str
+    cvss_score: float
+    remediation: str = ""
+
+
+@dataclass
+class VirtualMachine:
+    vm_id: str
+    name: str
+    ip_address: str
+    os_type: str
+    os_version: str
+    cpu_cores: int
+    memory_gb: int
+    status: str = "running"
+    tags: List[str] = field(default_factory=list)
+
+
+@dataclass
+class ScanResult:
+    vm_id: str
+    vm_name: str
+    scan_time: float
+    vulnerabilities: List[Vulnerability] = field(default_factory=list)
+    scan_status: str = "completed"
+    error_message: str = ""
+
+    @property
+    def critical_count(self) -> int:
+        return sum(1 for v in self.vulnerabilities if v.severity == SeverityLevel.CRITICAL)
+
+    @property
+    def high_count(self) -> int:
+        return sum(1 for v in self.vulnerabilities if v.severity == SeverityLevel.HIGH)
+
+    @property
+    def medium_count(self) -> int:
+        return sum(1 for v in self.vulnerabilities if v.severity == SeverityLevel.MEDIUM)
+
+    @property
+    def low_count(self) -> int:
+        return sum(1 for v in self.vulnerabilities if v.severity == SeverityLevel.LOW)
+
+    @property
+    def total_vulnerabilities(self) -> int:
+        return len(self.vulnerabilities)
+
+    @property
+    def risk_score(self) -> float:
+        score = 0.0
+        for vuln in self.vulnerabilities:
+            severity_weights = {
+                SeverityLevel.CRITICAL: 10.0,
+                SeverityLevel.HIGH: 7.0,
+                SeverityLevel.MEDIUM: 4.0,
+                SeverityLevel.LOW: 1.0,
+                SeverityLevel.INFO: 0.1,
+            }
+            score += severity_weights.get(vuln.severity, 1.0)
+        return score
+
+
+@dataclass
+class RatingResult:
+    vm_id: str
+    vm_name: str
+    rating: SecurityRating
+    risk_score: float
+    critical_count: int
+    high_count: int
+    medium_count: int
+    low_count: int
+    total_vulnerabilities: int
+    scan_result: ScanResult
+
+    def get_rating_description(self) -> str:
+        descriptions = {
+            SecurityRating.HIGH: "安全状态良好，漏洞数量很少或无高危漏洞",
+            SecurityRating.MEDIUM: "存在一些安全隐患，建议及时修复",
+            SecurityRating.LOW: "安全状态较差，存在较多高危漏洞，需要立即处理",
+        }
+        return descriptions.get(self.rating, "未知")
+
+
+VULNERABILITY_DATABASE = {
+    "network": [
+        Vulnerability(
+            id="NET-001",
+            name="SSH弱密码",
+            description="SSH服务使用了弱密码或默认密码",
+            severity=SeverityLevel.CRITICAL,
+            category="network",
+            cvss_score=9.8,
+            remediation="使用强密码策略，禁用密码登录改用密钥认证"
+        ),
+        Vulnerability(
+            id="NET-002",
+            name="开放不必要的端口",
+            description="系统开放了不必要的网络端口",
+            severity=SeverityLevel.MEDIUM,
+            category="network",
+            cvss_score=5.3,
+            remediation="关闭不必要的端口，使用防火墙限制访问"
+        ),
+        Vulnerability(
+            id="NET-003",
+            name="Telnet服务启用",
+            description="系统启用了不安全的Telnet服务",
+            severity=SeverityLevel.HIGH,
+            category="network",
+            cvss_score=7.5,
+            remediation="禁用Telnet，改用SSH"
+        ),
+        Vulnerability(
+            id="NET-004",
+            name="FTP匿名登录启用",
+            description="FTP服务允许匿名登录",
+            severity=SeverityLevel.HIGH,
+            category="network",
+            cvss_score=7.3,
+            remediation="禁用FTP匿名登录或限制匿名用户权限"
+        ),
+        Vulnerability(
+            id="NET-005",
+            name="DNS开放递归查询",
+            description="DNS服务器开放了递归查询",
+            severity=SeverityLevel.MEDIUM,
+            category="network",
+            cvss_score=5.0,
+            remediation="限制DNS递归查询范围"
+        ),
+    ],
+    "system": [
+        Vulnerability(
+            id="SYS-001",
+            name="系统补丁缺失",
+            description="系统存在未安装的安全补丁",
+            severity=SeverityLevel.HIGH,
+            category="system",
+            cvss_score=7.8,
+            remediation="及时安装系统安全补丁"
+        ),
+        Vulnerability(
+            id="SYS-002",
+            name="未授权的Sudo权限",
+            description="普通用户拥有不必要的sudo权限",
+            severity=SeverityLevel.CRITICAL,
+            category="system",
+            cvss_score=9.3,
+            remediation="审查并限制sudo权限配置"
+        ),
+        Vulnerability(
+            id="SYS-003",
+            name="密码策略过弱",
+            description="系统密码策略配置不符合安全要求",
+            severity=SeverityLevel.HIGH,
+            category="system",
+            cvss_score=7.0,
+            remediation="配置强密码策略，包括复杂度、过期时间等"
+        ),
+        Vulnerability(
+            id="SYS-004",
+            name="内核版本过旧",
+            description="系统内核版本过旧，存在已知漏洞",
+            severity=SeverityLevel.MEDIUM,
+            category="system",
+            cvss_score=5.5,
+            remediation="升级内核到最新稳定版本"
+        ),
+        Vulnerability(
+            id="SYS-005",
+            name="不必要的服务运行",
+            description="系统运行了不必要的服务",
+            severity=SeverityLevel.LOW,
+            category="system",
+            cvss_score=3.5,
+            remediation="禁用不必要的系统服务"
+        ),
+        Vulnerability(
+            id="SYS-006",
+            name="文件权限配置不当",
+            description="关键系统文件权限配置不当",
+            severity=SeverityLevel.HIGH,
+            category="system",
+            cvss_score=7.2,
+            remediation="修复关键文件权限配置"
+        ),
+    ],
+    "application": [
+        Vulnerability(
+            id="APP-001",
+            name="Web应用SQL注入",
+            description="Web应用存在SQL注入漏洞",
+            severity=SeverityLevel.CRITICAL,
+            category="application",
+            cvss_score=9.8,
+            remediation="使用参数化查询，输入验证，Web应用防火墙"
+        ),
+        Vulnerability(
+            id="APP-002",
+            name="XSS跨站脚本攻击",
+            description="Web应用存在XSS漏洞",
+            severity=SeverityLevel.HIGH,
+            category="application",
+            cvss_score=7.1,
+            remediation="对用户输入进行编码和过滤，使用CSP策略"
+        ),
+        Vulnerability(
+            id="APP-003",
+            name="过时的软件版本",
+            description="运行的软件版本过旧，存在已知漏洞",
+            severity=SeverityLevel.HIGH,
+            category="application",
+            cvss_score=7.5,
+            remediation="升级到软件的最新安全版本"
+        ),
+        Vulnerability(
+            id="APP-004",
+            name="默认凭证未修改",
+            description="应用使用默认用户名密码",
+            severity=SeverityLevel.CRITICAL,
+            category="application",
+            cvss_score=9.1,
+            remediation="修改所有默认凭证，使用强密码"
+        ),
+        Vulnerability(
+            id="APP-005",
+            name="敏感信息泄露",
+            description="错误信息或日志泄露敏感信息",
+            severity=SeverityLevel.MEDIUM,
+            category="application",
+            cvss_score=5.3,
+            remediation="配置自定义错误页面，审查日志内容"
+        ),
+        Vulnerability(
+            id="APP-006",
+            name="不安全的文件上传",
+            description="应用允许上传不安全的文件类型",
+            severity=SeverityLevel.HIGH,
+            category="application",
+            cvss_score=7.4,
+            remediation="限制允许上传的文件类型，验证文件内容"
+        ),
+    ],
+    "configuration": [
+        Vulnerability(
+            id="CFG-001",
+            name="SSH root登录允许",
+            description="SSH服务允许root用户直接登录",
+            severity=SeverityLevel.HIGH,
+            category="configuration",
+            cvss_score=7.0,
+            remediation="禁用SSH root登录，使用普通用户sudo"
+        ),
+        Vulnerability(
+            id="CFG-002",
+            name="密码空登录允许",
+            description="系统允许空密码登录",
+            severity=SeverityLevel.CRITICAL,
+            category="configuration",
+            cvss_score=9.8,
+            remediation="禁用空密码登录"
+        ),
+        Vulnerability(
+            id="CFG-003",
+            name="防火墙未启用",
+            description="系统防火墙未启用或配置不当",
+            severity=SeverityLevel.HIGH,
+            category="configuration",
+            cvss_score=7.2,
+            remediation="启用并正确配置防火墙规则"
+        ),
+        Vulnerability(
+            id="CFG-004",
+            name="SELinux/AppArmor禁用",
+            description="强制访问控制模块被禁用",
+            severity=SeverityLevel.MEDIUM,
+            category="configuration",
+            cvss_score=5.0,
+            remediation="启用SELinux或AppArmor"
+        ),
+        Vulnerability(
+            id="CFG-005",
+            name="审计日志未配置",
+            description="系统审计日志未正确配置",
+            severity=SeverityLevel.LOW,
+            category="configuration",
+            cvss_score=3.1,
+            remediation="配置系统审计日志"
+        ),
+        Vulnerability(
+            id="CFG-006",
+            name="NTP未同步",
+            description="系统时间未通过NTP同步",
+            severity=SeverityLevel.LOW,
+            category="configuration",
+            cvss_score=2.5,
+            remediation="配置NTP时间同步"
+        ),
+    ],
+    "database": [
+        Vulnerability(
+            id="DB-001",
+            name="数据库弱密码",
+            description="数据库账户使用弱密码",
+            severity=SeverityLevel.CRITICAL,
+            category="database",
+            cvss_score=9.8,
+            remediation="使用强密码，定期更换密码"
+        ),
+        Vulnerability(
+            id="DB-002",
+            name="数据库公开访问",
+            description="数据库端口对外公开访问",
+            severity=SeverityLevel.HIGH,
+            category="database",
+            cvss_score=7.5,
+            remediation="限制数据库访问IP范围"
+        ),
+        Vulnerability(
+            id="DB-003",
+            name="数据库权限过大",
+            description="数据库用户权限配置过大",
+            severity=SeverityLevel.HIGH,
+            category="database",
+            cvss_score=7.2,
+            remediation="遵循最小权限原则配置数据库权限"
+        ),
+        Vulnerability(
+            id="DB-004",
+            name="数据库审计未启用",
+            description="数据库审计功能未启用",
+            severity=SeverityLevel.MEDIUM,
+            category="database",
+            cvss_score=5.0,
+            remediation="启用数据库审计功能"
+        ),
+    ],
+}
+
+
+class VulnerabilityScanner:
+    def __init__(self, scan_delay_range: tuple = (0.01, 0.05)):
+        self.scan_delay_range = scan_delay_range
+        self._lock = threading.Lock()
+
+    def _random_delay(self):
+        delay = random.uniform(*self.scan_delay_range)
+        time.sleep(delay)
+
+    def scan_network(self, vm: VirtualMachine) -> List[Vulnerability]:
+        self._random_delay()
+        vulnerabilities = []
+        
+        if random.random() < 0.3:
+            vulnerabilities.append(VULNERABILITY_DATABASE["network"][0])
+        
+        if random.random() < 0.25:
+            vulnerabilities.append(VULNERABILITY_DATABASE["network"][1])
+        
+        if random.random() < 0.15:
+            vulnerabilities.append(VULNERABILITY_DATABASE["network"][2])
+        
+        if random.random() < 0.1:
+            vulnerabilities.append(VULNERABILITY_DATABASE["network"][3])
+        
+        if random.random() < 0.2:
+            vulnerabilities.append(VULNERABILITY_DATABASE["network"][4])
+        
+        return vulnerabilities
+
+    def scan_system(self, vm: VirtualMachine) -> List[Vulnerability]:
+        self._random_delay()
+        vulnerabilities = []
+        
+        if random.random() < 0.4:
+            vulnerabilities.append(VULNERABILITY_DATABASE["system"][0])
+        
+        if random.random() < 0.1:
+            vulnerabilities.append(VULNERABILITY_DATABASE["system"][1])
+        
+        if random.random() < 0.2:
+            vulnerabilities.append(VULNERABILITY_DATABASE["system"][2])
+        
+        if random.random() < 0.3:
+            vulnerabilities.append(VULNERABILITY_DATABASE["system"][3])
+        
+        if random.random() < 0.35:
+            vulnerabilities.append(VULNERABILITY_DATABASE["system"][4])
+        
+        if random.random() < 0.15:
+            vulnerabilities.append(VULNERABILITY_DATABASE["system"][5])
+        
+        return vulnerabilities
+
+    def scan_application(self, vm: VirtualMachine) -> List[Vulnerability]:
+        self._random_delay()
+        vulnerabilities = []
+        
+        if "web" in vm.tags or random.random() < 0.2:
+            if random.random() < 0.15:
+                vulnerabilities.append(VULNERABILITY_DATABASE["application"][0])
+            if random.random() < 0.25:
+                vulnerabilities.append(VULNERABILITY_DATABASE["application"][1])
+        
+        if random.random() < 0.35:
+            vulnerabilities.append(VULNERABILITY_DATABASE["application"][2])
+        
+        if random.random() < 0.1:
+            vulnerabilities.append(VULNERABILITY_DATABASE["application"][3])
+        
+        if random.random() < 0.2:
+            vulnerabilities.append(VULNERABILITY_DATABASE["application"][4])
+        
+        if "web" in vm.tags and random.random() < 0.15:
+            vulnerabilities.append(VULNERABILITY_DATABASE["application"][5])
+        
+        return vulnerabilities
+
+    def scan_configuration(self, vm: VirtualMachine) -> List[Vulnerability]:
+        self._random_delay()
+        vulnerabilities = []
+        
+        if random.random() < 0.2:
+            vulnerabilities.append(VULNERABILITY_DATABASE["configuration"][0])
+        
+        if random.random() < 0.05:
+            vulnerabilities.append(VULNERABILITY_DATABASE["configuration"][1])
+        
+        if random.random() < 0.25:
+            vulnerabilities.append(VULNERABILITY_DATABASE["configuration"][2])
+        
+        if random.random() < 0.3:
+            vulnerabilities.append(VULNERABILITY_DATABASE["configuration"][3])
+        
+        if random.random() < 0.4:
+            vulnerabilities.append(VULNERABILITY_DATABASE["configuration"][4])
+        
+        if random.random() < 0.3:
+            vulnerabilities.append(VULNERABILITY_DATABASE["configuration"][5])
+        
+        return vulnerabilities
+
+    def scan_database(self, vm: VirtualMachine) -> List[Vulnerability]:
+        self._random_delay()
+        vulnerabilities = []
+        
+        if "database" in vm.tags:
+            if random.random() < 0.3:
+                vulnerabilities.append(VULNERABILITY_DATABASE["database"][0])
+            if random.random() < 0.25:
+                vulnerabilities.append(VULNERABILITY_DATABASE["database"][1])
+            if random.random() < 0.2:
+                vulnerabilities.append(VULNERABILITY_DATABASE["database"][2])
+            if random.random() < 0.35:
+                vulnerabilities.append(VULNERABILITY_DATABASE["database"][3])
+        
+        return vulnerabilities
+
+    def scan_vm(self, vm: VirtualMachine) -> ScanResult:
+        start_time = time.perf_counter()
+        
+        try:
+            all_vulnerabilities = []
+            
+            all_vulnerabilities.extend(self.scan_network(vm))
+            all_vulnerabilities.extend(self.scan_system(vm))
+            all_vulnerabilities.extend(self.scan_application(vm))
+            all_vulnerabilities.extend(self.scan_configuration(vm))
+            all_vulnerabilities.extend(self.scan_database(vm))
+            
+            scan_time = time.perf_counter() - start_time
+            
+            return ScanResult(
+                vm_id=vm.vm_id,
+                vm_name=vm.name,
+                scan_time=scan_time,
+                vulnerabilities=all_vulnerabilities,
+                scan_status="completed"
+            )
+            
+        except Exception as e:
+            scan_time = time.perf_counter() - start_time
+            return ScanResult(
+                vm_id=vm.vm_id,
+                vm_name=vm.name,
+                scan_time=scan_time,
+                vulnerabilities=[],
+                scan_status="failed",
+                error_message=str(e)
+            )
+
+
+class SecurityRatingSystem:
+    def __init__(self):
+        self.rating_thresholds = {
+            SecurityRating.HIGH: {
+                "max_critical": 0,
+                "max_high": 2,
+                "max_total": 5,
+                "max_risk_score": 15.0
+            },
+            SecurityRating.MEDIUM: {
+                "max_critical": 1,
+                "max_high": 5,
+                "max_total": 15,
+                "max_risk_score": 40.0
+            },
+        }
+
+    def calculate_rating(self, scan_result: ScanResult) -> RatingResult:
+        critical = scan_result.critical_count
+        high = scan_result.high_count
+        total = scan_result.total_vulnerabilities
+        risk_score = scan_result.risk_score
+        
+        thresholds_high = self.rating_thresholds[SecurityRating.HIGH]
+        thresholds_medium = self.rating_thresholds[SecurityRating.MEDIUM]
+        
+        if (critical <= thresholds_high["max_critical"] and
+            high <= thresholds_high["max_high"] and
+            total <= thresholds_high["max_total"] and
+            risk_score <= thresholds_high["max_risk_score"]):
+            rating = SecurityRating.HIGH
+        elif (critical <= thresholds_medium["max_critical"] and
+              high <= thresholds_medium["max_high"] and
+              total <= thresholds_medium["max_total"] and
+              risk_score <= thresholds_medium["max_risk_score"]):
+            rating = SecurityRating.MEDIUM
+        else:
+            rating = SecurityRating.LOW
+        
+        return RatingResult(
+            vm_id=scan_result.vm_id,
+            vm_name=scan_result.vm_name,
+            rating=rating,
+            risk_score=risk_score,
+            critical_count=critical,
+            high_count=high,
+            medium_count=scan_result.medium_count,
+            low_count=scan_result.low_count,
+            total_vulnerabilities=total,
+            scan_result=scan_result
+        )
+
+
+class VMCloudPool:
+    OS_TYPES = ["Ubuntu", "CentOS", "Debian", "Windows Server", "Red Hat", "SUSE"]
+    OS_VERSIONS = {
+        "Ubuntu": ["18.04", "20.04", "22.04"],
+        "CentOS": ["7", "8", "9"],
+        "Debian": ["10", "11", "12"],
+        "Windows Server": ["2016", "2019", "2022"],
+        "Red Hat": ["7", "8", "9"],
+        "SUSE": ["12", "15"],
+    }
+    VM_TAGS = [
+        ["web"], ["database"], ["application"], ["web", "database"],
+        ["application", "database"], ["web", "application"], []
+    ]
+
+    def __init__(self, vm_count: int = 1000):
+        self.vm_count = vm_count
+        self.vms: List[VirtualMachine] = []
+        self._generate_vms()
+
+    def _generate_vms(self):
+        random.seed(42)
+        
+        for i in range(self.vm_count):
+            os_type = random.choice(self.OS_TYPES)
+            os_version = random.choice(self.OS_VERSIONS[os_type])
+            
+            vm = VirtualMachine(
+                vm_id=f"vm-{i:04d}",
+                name=f"服务器-{i+1:04d}",
+                ip_address=f"10.0.{(i // 256) % 256}.{i % 256}",
+                os_type=os_type,
+                os_version=os_version,
+                cpu_cores=random.choice([2, 4, 8, 16]),
+                memory_gb=random.choice([4, 8, 16, 32, 64]),
+                status="running",
+                tags=random.choice(self.VM_TAGS).copy()
+            )
+            self.vms.append(vm)
+
+    def get_vm_by_id(self, vm_id: str) -> Optional[VirtualMachine]:
+        for vm in self.vms:
+            if vm.vm_id == vm_id:
+                return vm
+        return None
+
+
+class HighPerformanceScanner:
+    def __init__(self, max_workers: int = 50):
+        self.max_workers = max_workers
+        self.scanner = VulnerabilityScanner()
+        self.rating_system = SecurityRatingSystem()
+        self._results_lock = threading.Lock()
+        self._progress_lock = threading.Lock()
+        self._scanned_count = 0
+        self._total_vms = 0
+
+    def _scan_and_rate_single(self, vm: VirtualMachine) -> tuple:
+        scan_result = self.scanner.scan_vm(vm)
+        rating_result = self.rating_system.calculate_rating(scan_result)
+        
+        with self._progress_lock:
+            self._scanned_count += 1
+        
+        return vm.vm_id, scan_result, rating_result
+
+    def scan_all(self, vms: List[VirtualMachine], progress_callback=None) -> Dict[str, RatingResult]:
+        self._total_vms = len(vms)
+        self._scanned_count = 0
+        
+        results = {}
+        
+        with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
+            future_to_vm = {executor.submit(self._scan_and_rate_single, vm): vm for vm in vms}
+            
+            for future in as_completed(future_to_vm):
+                try:
+                    vm_id, scan_result, rating_result = future.result()
+                    results[vm_id] = rating_result
+                    
+                    if progress_callback:
+                        with self._progress_lock:
+                            progress_callback(self._scanned_count, self._total_vms)
+                            
+                except Exception as e:
+                    vm = future_to_vm[future]
+                    print(f"扫描虚拟机 {vm.vm_id} 时出错: {e}")
+        
+        return results
+
+    def get_statistics(self, results: Dict[str, RatingResult]) -> Dict[str, Any]:
+        stats = {
+            "total_vms": len(results),
+            "ratings": {
+                "high": 0,
+                "medium": 0,
+                "low": 0,
+            },
+            "total_vulnerabilities": 0,
+            "critical_vulnerabilities": 0,
+            "high_vulnerabilities": 0,
+            "medium_vulnerabilities": 0,
+            "low_vulnerabilities": 0,
+            "average_risk_score": 0.0,
+            "total_scan_time": 0.0,
+            "average_scan_time": 0.0,
+            "rating_distribution": {},
+        }
+        
+        total_risk = 0.0
+        
+        for vm_id, rating in results.items():
+            stats["ratings"][rating.rating.value] += 1
+            
+            stats["total_vulnerabilities"] += rating.total_vulnerabilities
+            stats["critical_vulnerabilities"] += rating.critical_count
+            stats["high_vulnerabilities"] += rating.high_count
+            stats["medium_vulnerabilities"] += rating.medium_count
+            stats["low_vulnerabilities"] += rating.low_count
+            
+            total_risk += rating.risk_score
+            
+            if rating.scan_result:
+                stats["total_scan_time"] += rating.scan_result.scan_time
+            
+            rating_name = rating.rating.value
+            if rating_name not in stats["rating_distribution"]:
+                stats["rating_distribution"][rating_name] = []
+            stats["rating_distribution"][rating_name].append(rating.vm_name)
+        
+        if results:
+            stats["average_risk_score"] = total_risk / len(results)
+            stats["average_scan_time"] = stats["total_scan_time"] / len(results)
+        
+        return stats
+
+
+def benchmark_scanner(vm_count: int = 1000, max_workers: int = 50) -> Dict[str, Any]:
+    print(f"\n{'='*60}")
+    print(f"虚拟机安全漏洞检测系统性能测试")
+    print(f"{'='*60}")
+    print(f"\n测试配置:")
+    print(f"  - 虚拟机数量: {vm_count}")
+    print(f"  - 并发线程数: {max_workers}")
+    print(f"  - 检测漏洞类型: 网络、系统、应用、配置、数据库")
+    
+    print(f"\n{'='*60}")
+    print("步骤1: 初始化云资源池...")
+    start_time = time.perf_counter()
+    cloud_pool = VMCloudPool(vm_count=vm_count)
+    init_time = (time.perf_counter() - start_time) * 1000
+    print(f"  ✓ 初始化完成，耗时: {init_time:.2f} ms")
+    print(f"  ✓ 生成虚拟机数量: {len(cloud_pool.vms)}")
+    
+    print(f"\n{'='*60}")
+    print("步骤2: 开始并发安全扫描...")
+    scanner = HighPerformanceScanner(max_workers=max_workers)
+    
+    def progress_callback(current, total):
+        if current % 100 == 0 or current == total:
+            print(f"  扫描进度: {current}/{total} ({current/total*100:.1f}%)")
+    
+    start_time = time.perf_counter()
+    results = scanner.scan_all(cloud_pool.vms, progress_callback)
+    total_scan_time = time.perf_counter() - start_time
+    
+    print(f"\n{'='*60}")
+    print("步骤3: 生成扫描统计报告...")
+    stats = scanner.get_statistics(results)
+    
+    print(f"\n{'='*60}")
+    print("扫描结果统计")
+    print(f"{'='*60}")
+    
+    print(f"\n【性能指标】")
+    print(f"  总扫描时间: {total_scan_time:.2f} 秒")
+    print(f"  平均每台扫描时间: {total_scan_time/vm_count*1000:.2f} ms")
+    print(f"  扫描速度: {vm_count/total_scan_time:.2f} 台/秒")
+    
+    print(f"\n【安全评级分布】")
+    print(f"  高级别 (安全): {stats['ratings']['high']} 台 ({stats['ratings']['high']/vm_count*100:.1f}%)")
+    print(f"  中级别 (一般): {stats['ratings']['medium']} 台 ({stats['ratings']['medium']/vm_count*100:.1f}%)")
+    print(f"  低级别 (危险): {stats['ratings']['low']} 台 ({stats['ratings']['low']/vm_count*100:.1f}%)")
+    
+    print(f"\n【漏洞统计】")
+    print(f"  总漏洞数: {stats['total_vulnerabilities']}")
+    print(f"  严重漏洞: {stats['critical_vulnerabilities']}")
+    print(f"  高危漏洞: {stats['high_vulnerabilities']}")
+    print(f"  中危漏洞: {stats['medium_vulnerabilities']}")
+    print(f"  低危漏洞: {stats['low_vulnerabilities']}")
+    print(f"  平均风险分数: {stats['average_risk_score']:.2f}")
+    
+    print(f"\n{'='*60}")
+    print("示例虚拟机详情")
+    print(f"{'='*60}")
+    
+    sample_size = min(5, len(results))
+    sample_results = list(results.values())[:sample_size]
+    
+    for i, rating in enumerate(sample_results, 1):
+        print(f"\n【虚拟机 {i}】")
+        print(f"  虚拟机ID: {rating.vm_id}")
+        print(f"  虚拟机名称: {rating.vm_name}")
+        print(f"  安全评级: {rating.rating.value.upper()}")
+        print(f"  评级说明: {rating.get_rating_description()}")
+        print(f"  风险分数: {rating.risk_score:.2f}")
+        print(f"  漏洞统计:")
+        print(f"    严重: {rating.critical_count}, 高危: {rating.high_count}")
+        print(f"    中危: {rating.medium_count}, 低危: {rating.low_count}")
+        print(f"    总计: {rating.total_vulnerabilities}")
+        
+        if rating.scan_result.vulnerabilities:
+            print(f"  发现的漏洞 (前3个):")
+            for j, vuln in enumerate(rating.scan_result.vulnerabilities[:3], 1):
+                severity_symbol = {
+                    SeverityLevel.CRITICAL: "🔴",
+                    SeverityLevel.HIGH: "🟠",
+                    SeverityLevel.MEDIUM: "🟡",
+                    SeverityLevel.LOW: "🟢",
+                    SeverityLevel.INFO: "🔵",
+                }.get(vuln.severity, "⚪")
+                print(f"    {j}. {severity_symbol} [{vuln.severity.value.upper()}] {vuln.name}")
+    
+    print(f"\n{'='*60}")
+    print("性能验证结果")
+    print(f"{'='*60}")
+    
+    performance_ok = total_scan_time < 60 and (total_scan_time / vm_count * 1000) < 100
+    print(f"  总时间要求: < 60秒")
+    print(f"  实际总时间: {total_scan_time:.2f}秒")
+    print(f"  结果: {'✓ 通过' if total_scan_time < 60 else '✗ 未通过'}")
+    
+    print(f"\n  单台扫描时间要求: < 100ms")
+    print(f"  实际单台时间: {total_scan_time/vm_count*1000:.2f}ms")
+    print(f"  结果: {'✓ 通过' if (total_scan_time/vm_count*1000) < 100 else '✗ 未通过'}")
+    
+    print(f"\n  整体性能评估: {'✓ 性能优秀' if performance_ok else '⚠ 需优化'}")
+    
+    return {
+        "total_time_seconds": total_scan_time,
+        "avg_time_ms_per_vm": total_scan_time / vm_count * 1000,
+        "vm_count": vm_count,
+        "max_workers": max_workers,
+        "stats": stats,
+        "performance_ok": performance_ok,
+    }
+
+
+if __name__ == "__main__":
+    benchmark_scanner(vm_count=1000, max_workers=50)
