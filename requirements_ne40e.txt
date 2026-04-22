@@ -1,0 +1,6 @@
+# 华为NE40E-X16巡检程序依赖
+# 安装命令: pip install -r requirements_ne40e.txt
+
+paramiko>=2.10.0
+
+# 注意: smtplib, email, json, re 等为Python标准库，无需额外安装
