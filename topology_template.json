@@ -1,0 +1,283 @@
+{
+  "name": "8-S9312-MLAG-Network",
+  "description": "华为S9312交换机网络架构 - 2核心 + 6接入 + M-LAG",
+  "vlan_start": 10,
+  "vlan_end": 200,
+  "management_vlan": 1,
+  "mlag_keepalive_vlan": 4094,
+  
+  "devices": [
+    {
+      "hostname": "Core-1",
+      "role": "core",
+      "management_ip": "192.168.1.1",
+      "loopback0_ip": "10.0.0.1",
+      "username": "admin",
+      "password": "Admin@123"
+    },
+    {
+      "hostname": "Core-2",
+      "role": "core",
+      "management_ip": "192.168.1.2",
+      "loopback0_ip": "10.0.0.2",
+      "username": "admin",
+      "password": "Admin@123"
+    },
+    {
+      "hostname": "Access-1",
+      "role": "access",
+      "management_ip": "192.168.1.11",
+      "loopback0_ip": "10.0.0.11",
+      "username": "admin",
+      "password": "Admin@123"
+    },
+    {
+      "hostname": "Access-2",
+      "role": "access",
+      "management_ip": "192.168.1.12",
+      "loopback0_ip": "10.0.0.12",
+      "username": "admin",
+      "password": "Admin@123"
+    },
+    {
+      "hostname": "Access-3",
+      "role": "access",
+      "management_ip": "192.168.1.13",
+      "loopback0_ip": "10.0.0.13",
+      "username": "admin",
+      "password": "Admin@123"
+    },
+    {
+      "hostname": "Access-4",
+      "role": "access",
+      "management_ip": "192.168.1.14",
+      "loopback0_ip": "10.0.0.14",
+      "username": "admin",
+      "password": "Admin@123"
+    },
+    {
+      "hostname": "Access-5",
+      "role": "access",
+      "management_ip": "192.168.1.15",
+      "loopback0_ip": "10.0.0.15",
+      "username": "admin",
+      "password": "Admin@123"
+    },
+    {
+      "hostname": "Access-6",
+      "role": "access",
+      "management_ip": "192.168.1.16",
+      "loopback0_ip": "10.0.0.16",
+      "username": "admin",
+      "password": "Admin@123"
+    }
+  ],
+  
+  "links": [
+    {
+      "description": "Core-1 <-> Core-2 (40G互联)",
+      "link_type": "core_interconnect",
+      "bandwidth": "40G",
+      "eth_trunk_id": 1,
+      "from_device": "Core-1",
+      "from_interfaces": ["10GE1/0/1", "10GE1/0/2"],
+      "to_device": "Core-2",
+      "to_interfaces": ["10GE1/0/1", "10GE1/0/2"]
+    },
+    
+    {
+      "description": "Core-1 <-> Access-1 (20G)",
+      "link_type": "core_to_access",
+      "bandwidth": "20G",
+      "eth_trunk_id": 11,
+      "from_device": "Core-1",
+      "from_interfaces": ["10GE1/0/3", "10GE1/0/4"],
+      "to_device": "Access-1",
+      "to_interfaces": ["10GE1/0/1", "10GE1/0/2"]
+    },
+    {
+      "description": "Core-2 <-> Access-1 (20G)",
+      "link_type": "core_to_access",
+      "bandwidth": "20G",
+      "eth_trunk_id": 11,
+      "from_device": "Core-2",
+      "from_interfaces": ["10GE1/0/3", "10GE1/0/4"],
+      "to_device": "Access-1",
+      "to_interfaces": ["10GE2/0/1", "10GE2/0/2"]
+    },
+    
+    {
+      "description": "Core-1 <-> Access-2 (20G)",
+      "link_type": "core_to_access",
+      "bandwidth": "20G",
+      "eth_trunk_id": 12,
+      "from_device": "Core-1",
+      "from_interfaces": ["10GE1/0/5", "10GE1/0/6"],
+      "to_device": "Access-2",
+      "to_interfaces": ["10GE1/0/1", "10GE1/0/2"]
+    },
+    {
+      "description": "Core-2 <-> Access-2 (20G)",
+      "link_type": "core_to_access",
+      "bandwidth": "20G",
+      "eth_trunk_id": 12,
+      "from_device": "Core-2",
+      "from_interfaces": ["10GE1/0/5", "10GE1/0/6"],
+      "to_device": "Access-2",
+      "to_interfaces": ["10GE2/0/1", "10GE2/0/2"]
+    },
+    
+    {
+      "description": "Core-1 <-> Access-3 (20G)",
+      "link_type": "core_to_access",
+      "bandwidth": "20G",
+      "eth_trunk_id": 13,
+      "from_device": "Core-1",
+      "from_interfaces": ["10GE1/0/7", "10GE1/0/8"],
+      "to_device": "Access-3",
+      "to_interfaces": ["10GE1/0/1", "10GE1/0/2"]
+    },
+    {
+      "description": "Core-2 <-> Access-3 (20G)",
+      "link_type": "core_to_access",
+      "bandwidth": "20G",
+      "eth_trunk_id": 13,
+      "from_device": "Core-2",
+      "from_interfaces": ["10GE1/0/7", "10GE1/0/8"],
+      "to_device": "Access-3",
+      "to_interfaces": ["10GE2/0/1", "10GE2/0/2"]
+    },
+    
+    {
+      "description": "Core-1 <-> Access-4 (20G)",
+      "link_type": "core_to_access",
+      "bandwidth": "20G",
+      "eth_trunk_id": 14,
+      "from_device": "Core-1",
+      "from_interfaces": ["10GE1/0/9", "10GE1/0/10"],
+      "to_device": "Access-4",
+      "to_interfaces": ["10GE1/0/1", "10GE1/0/2"]
+    },
+    {
+      "description": "Core-2 <-> Access-4 (20G)",
+      "link_type": "core_to_access",
+      "bandwidth": "20G",
+      "eth_trunk_id": 14,
+      "from_device": "Core-2",
+      "from_interfaces": ["10GE1/0/9", "10GE1/0/10"],
+      "to_device": "Access-4",
+      "to_interfaces": ["10GE2/0/1", "10GE2/0/2"]
+    },
+    
+    {
+      "description": "Core-1 <-> Access-5 (20G)",
+      "link_type": "core_to_access",
+      "bandwidth": "20G",
+      "eth_trunk_id": 15,
+      "from_device": "Core-1",
+      "from_interfaces": ["10GE1/0/11", "10GE1/0/12"],
+      "to_device": "Access-5",
+      "to_interfaces": ["10GE1/0/1", "10GE1/0/2"]
+    },
+    {
+      "description": "Core-2 <-> Access-5 (20G)",
+      "link_type": "core_to_access",
+      "bandwidth": "20G",
+      "eth_trunk_id": 15,
+      "from_device": "Core-2",
+      "from_interfaces": ["10GE1/0/11", "10GE1/0/12"],
+      "to_device": "Access-5",
+      "to_interfaces": ["10GE2/0/1", "10GE2/0/2"]
+    },
+    
+    {
+      "description": "Core-1 <-> Access-6 (20G)",
+      "link_type": "core_to_access",
+      "bandwidth": "20G",
+      "eth_trunk_id": 16,
+      "from_device": "Core-1",
+      "from_interfaces": ["10GE1/0/13", "10GE1/0/14"],
+      "to_device": "Access-6",
+      "to_interfaces": ["10GE1/0/1", "10GE1/0/2"]
+    },
+    {
+      "description": "Core-2 <-> Access-6 (20G)",
+      "link_type": "core_to_access",
+      "bandwidth": "20G",
+      "eth_trunk_id": 16,
+      "from_device": "Core-2",
+      "from_interfaces": ["10GE1/0/13", "10GE1/0/14"],
+      "to_device": "Access-6",
+      "to_interfaces": ["10GE2/0/1", "10GE2/0/2"]
+    },
+    
+    {
+      "description": "Access-1 <-> Access-2 (M-LAG Peer-Link, 10G)",
+      "link_type": "access_peer",
+      "bandwidth": "10G",
+      "eth_trunk_id": 1,
+      "from_device": "Access-1",
+      "from_interfaces": ["10GE1/0/3", "10GE1/0/4"],
+      "to_device": "Access-2",
+      "to_interfaces": ["10GE1/0/3", "10GE1/0/4"]
+    },
+    
+    {
+      "description": "Access-3 <-> Access-4 (M-LAG Peer-Link, 10G)",
+      "link_type": "access_peer",
+      "bandwidth": "10G",
+      "eth_trunk_id": 1,
+      "from_device": "Access-3",
+      "from_interfaces": ["10GE1/0/3", "10GE1/0/4"],
+      "to_device": "Access-4",
+      "to_interfaces": ["10GE1/0/3", "10GE1/0/4"]
+    },
+    
+    {
+      "description": "Access-5 <-> Access-6 (M-LAG Peer-Link, 10G)",
+      "link_type": "access_peer",
+      "bandwidth": "10G",
+      "eth_trunk_id": 1,
+      "from_device": "Access-5",
+      "from_interfaces": ["10GE1/0/3", "10GE1/0/4"],
+      "to_device": "Access-6",
+      "to_interfaces": ["10GE1/0/3", "10GE1/0/4"]
+    }
+  ],
+  
+  "mlag_pairs": [
+    {
+      "domain_id": 10,
+      "primary": "Access-1",
+      "secondary": "Access-2",
+      "priority_primary": 100,
+      "priority_secondary": 200,
+      "keepalive_vlan": 4094,
+      "keepalive_ip_primary": "169.254.1.1",
+      "keepalive_ip_secondary": "169.254.1.2",
+      "system_mac": "0000-0000-000a"
+    },
+    {
+      "domain_id": 11,
+      "primary": "Access-3",
+      "secondary": "Access-4",
+      "priority_primary": 100,
+      "priority_secondary": 200,
+      "keepalive_vlan": 4094,
+      "keepalive_ip_primary": "169.254.2.1",
+      "keepalive_ip_secondary": "169.254.2.2",
+      "system_mac": "0000-0000-000b"
+    },
+    {
+      "domain_id": 12,
+      "primary": "Access-5",
+      "secondary": "Access-6",
+      "priority_primary": 100,
+      "priority_secondary": 200,
+      "keepalive_vlan": 4094,
+      "keepalive_ip_primary": "169.254.3.1",
+      "keepalive_ip_secondary": "169.254.3.2",
+      "system_mac": "0000-0000-000c"
+    }
+  ]
+}
