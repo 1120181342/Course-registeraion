@@ -107,6 +107,8 @@ interface LoopBack0
                 vlan_list = " ".join(map(str, trunk.allowed_vlans))
                 config += f"\n port link-type trunk"
                 config += f"\n port trunk allow-pass vlan {vlan_list}"
+                config += "\n ! 禁止VLAN1通过Trunk (undo默认允许VLAN1的行为)"
+                config += "\n undo port trunk allow-pass vlan 1"
                 if trunk.native_vlan:
                     config += f"\n port trunk pvid vlan {trunk.native_vlan}"
             
@@ -133,12 +135,17 @@ interface LoopBack0
                     if intf.allowed_vlans:
                         vlan_list = " ".join(map(str, intf.allowed_vlans))
                         config += f"\n port trunk allow-pass vlan {vlan_list}"
+                    config += "\n ! 禁止VLAN1通过Trunk (undo默认允许VLAN1的行为)"
+                    config += "\n undo port trunk allow-pass vlan 1"
                     if intf.native_vlan:
                         config += f"\n port trunk pvid vlan {intf.native_vlan}"
                 elif intf.mode == "access":
                     config += "\n port link-type access"
                     if intf.native_vlan:
                         config += f"\n port default vlan {intf.native_vlan}"
+                    else:
+                        config += "\n ! 禁止端口默认属于VLAN1 (undo默认行为)"
+                        config += "\n undo port default vlan"
             
             if intf.mlag_member:
                 config += "\n m-lag 1"
@@ -171,20 +178,14 @@ interface LoopBack0
         return config
     
     def _generate_stp_config(self, device: SwitchDevice) -> str:
-        """生成STP配置"""
-        config = "\n! STP Configuration\n"
+        """生成STP配置 - 默认禁用STP"""
+        config = "\n! STP Configuration (Disabled by default)\n"
         
-        if device.role == DeviceRole.CORE:
-            priority = 0 if device.hostname.endswith("1") else 4096
-            config += f"\nstp mode mstp"
-            config += "\nstp enable"
-            config += f"\nstp root primary" if priority == 0 else f"\nstp root secondary"
-            config += "\nstp bpdu-protection"
-        else:
-            config += f"\nstp mode mstp"
-            config += "\nstp enable"
-            config += "\nstp edged-port default"
-            config += "\nstp bpdu-protection"
+        config += "\n! 全局禁用STP (undo默认启用的STP)"
+        config += "\nundo stp enable"
+        
+        config += "\n! 禁用所有接口的STP (如有需要可单独启用)"
+        config += "\nstp disable"
         
         return config
     
