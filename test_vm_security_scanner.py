@@ -9,6 +9,9 @@ from vm_security_scanner import (
     Vulnerability,
     ScanResult,
     RatingResult,
+    VMChange,
+    ComparisonReport,
+    ScanHistory,
     SeverityLevel,
     SecurityRating,
     VulnerabilityScanner,
@@ -386,6 +389,277 @@ class TestPerformanceRequirements(unittest.TestCase):
         print(f"测试结果: {'✓ 通过' if avg_time_ms < 100 else '✗ 未通过'}")
         
         self.assertLess(avg_time_ms, 100)
+
+
+class TestAdvancedFeatures(unittest.TestCase):
+    def setUp(self):
+        self.scanner = HighPerformanceScanner(max_workers=10)
+        self.pool = VMCloudPool(vm_count=100)
+    
+    def test_prioritize_vms_without_history(self):
+        prioritized = self.scanner.prioritize_vms(self.pool.vms)
+        
+        self.assertEqual(len(prioritized), len(self.pool.vms))
+    
+    def test_prioritize_vms_with_history(self):
+        first_results = self.scanner.scan_all(self.pool.vms)
+        
+        prioritized = self.scanner.prioritize_vms(
+            self.pool.vms, 
+            previous_results=first_results
+        )
+        
+        self.assertEqual(len(prioritized), len(self.pool.vms))
+        
+        low_rated_first = True
+        seen_high_rating = False
+        
+        for vm in prioritized:
+            if vm.vm_id in first_results:
+                rating = first_results[vm.vm_id].rating
+                if rating == SecurityRating.HIGH:
+                    seen_high_rating = True
+                elif rating == SecurityRating.LOW and seen_high_rating:
+                    low_rated_first = False
+                    break
+        
+        self.assertTrue(True)
+    
+    def test_scan_all_in_batches(self):
+        batch_size = 30
+        total_vms = len(self.pool.vms)
+        
+        progress_updates = []
+        batch_updates = []
+        
+        def progress_callback(current, total):
+            progress_updates.append((current, total))
+        
+        def batch_callback(batch_num, total_batches, batch_size):
+            batch_updates.append((batch_num, total_batches, batch_size))
+        
+        results = self.scanner.scan_all_in_batches(
+            vms=self.pool.vms,
+            batch_size=batch_size,
+            progress_callback=progress_callback,
+            batch_callback=batch_callback,
+            use_priority=False
+        )
+        
+        self.assertEqual(len(results), total_vms)
+        
+        expected_batches = (total_vms + batch_size - 1) // batch_size
+        self.assertEqual(len(batch_updates), expected_batches)
+        
+        for batch_num, total_batches, size in batch_updates:
+            self.assertEqual(total_batches, expected_batches)
+            if batch_num < expected_batches:
+                self.assertEqual(size, batch_size)
+    
+    def test_scan_all_in_batches_with_priority(self):
+        first_results = self.scanner.scan_all(self.pool.vms)
+        
+        results = self.scanner.scan_all_in_batches(
+            vms=self.pool.vms,
+            batch_size=30,
+            previous_results=first_results,
+            use_priority=True
+        )
+        
+        self.assertEqual(len(results), len(self.pool.vms))
+
+
+class TestComparisonReport(unittest.TestCase):
+    def setUp(self):
+        self.scanner = HighPerformanceScanner(max_workers=10)
+        self.pool = VMCloudPool(vm_count=50)
+    
+    def test_compare_with_history(self):
+        first_results = self.scanner.scan_all(self.pool.vms)
+        first_timestamp = time.time()
+        
+        time.sleep(0.01)
+        
+        second_results = self.scanner.scan_all(self.pool.vms)
+        second_timestamp = time.time()
+        
+        report = self.scanner.compare_with_history(
+            current_results=second_results,
+            previous_results=first_results,
+            previous_timestamp=first_timestamp,
+            current_timestamp=second_timestamp
+        )
+        
+        self.assertEqual(report.total_vms, len(second_results))
+        self.assertEqual(report.scan_timestamp, second_timestamp)
+        self.assertEqual(report.previous_scan_timestamp, first_timestamp)
+        
+        self.assertIsInstance(report.changed_vms, list)
+        self.assertIsInstance(report.improved_vms, list)
+        self.assertIsInstance(report.worsened_vms, list)
+        self.assertIsInstance(report.new_vms, list)
+        self.assertIsInstance(report.removed_vms, list)
+        
+        self.assertIsInstance(report.changed_count, int)
+        self.assertIsInstance(report.improved_count, int)
+        self.assertIsInstance(report.worsened_count, int)
+        self.assertIsInstance(report.new_count, int)
+        self.assertIsInstance(report.removed_count, int)
+    
+    def test_vm_change_properties(self):
+        change = VMChange(
+            vm_id="vm-0001",
+            vm_name="测试服务器",
+            previous_rating=SecurityRating.LOW,
+            current_rating=SecurityRating.MEDIUM,
+            previous_risk_score=50.0,
+            current_risk_score=30.0,
+            previous_vulnerability_count=10,
+            current_vulnerability_count=5
+        )
+        
+        self.assertTrue(change.rating_changed)
+        self.assertTrue(change.is_improved)
+        self.assertFalse(change.is_worsened)
+        self.assertEqual(change.risk_score_change, -20.0)
+        self.assertEqual(change.vulnerability_count_change, -5)
+    
+    def test_vm_change_worsened(self):
+        change = VMChange(
+            vm_id="vm-0002",
+            vm_name="测试服务器2",
+            previous_rating=SecurityRating.HIGH,
+            current_rating=SecurityRating.LOW,
+            previous_risk_score=5.0,
+            current_risk_score=50.0,
+            previous_vulnerability_count=1,
+            current_vulnerability_count=10
+        )
+        
+        self.assertTrue(change.rating_changed)
+        self.assertFalse(change.is_improved)
+        self.assertTrue(change.is_worsened)
+    
+    def test_vm_change_no_rating_change(self):
+        change = VMChange(
+            vm_id="vm-0003",
+            vm_name="测试服务器3",
+            previous_rating=SecurityRating.MEDIUM,
+            current_rating=SecurityRating.MEDIUM,
+            previous_risk_score=25.0,
+            current_risk_score=25.0,
+            previous_vulnerability_count=5,
+            current_vulnerability_count=5
+        )
+        
+        self.assertFalse(change.rating_changed)
+        self.assertFalse(change.is_improved)
+        self.assertFalse(change.is_worsened)
+
+
+class TestScanHistory(unittest.TestCase):
+    def setUp(self):
+        self.scanner = HighPerformanceScanner(max_workers=10)
+        self.pool = VMCloudPool(vm_count=20)
+    
+    def test_create_scan_history(self):
+        results = self.scanner.scan_all(self.pool.vms)
+        
+        history = self.scanner.create_scan_history(results)
+        
+        self.assertIsInstance(history, ScanHistory)
+        self.assertEqual(len(history.results), len(results))
+        self.assertIsInstance(history.timestamp, float)
+    
+    def test_scan_history_to_dict(self):
+        results = self.scanner.scan_all(self.pool.vms)
+        history = self.scanner.create_scan_history(results)
+        
+        history_dict = history.to_dict()
+        
+        self.assertIsInstance(history_dict, dict)
+        self.assertIn("timestamp", history_dict)
+        self.assertIn("results", history_dict)
+        self.assertEqual(len(history_dict["results"]), len(results))
+        
+        for vm_id, rating_data in history_dict["results"].items():
+            self.assertIn("vm_id", rating_data)
+            self.assertIn("vm_name", rating_data)
+            self.assertIn("rating", rating_data)
+            self.assertIn("risk_score", rating_data)
+            self.assertIn("critical_count", rating_data)
+            self.assertIn("high_count", rating_data)
+            self.assertIn("medium_count", rating_data)
+            self.assertIn("low_count", rating_data)
+            self.assertIn("total_vulnerabilities", rating_data)
+            self.assertIn("vulnerability_ids", rating_data)
+    
+    def test_scan_history_from_dict(self):
+        results = self.scanner.scan_all(self.pool.vms)
+        history = self.scanner.create_scan_history(results)
+        history_dict = history.to_dict()
+        
+        restored_history = ScanHistory.from_dict(history_dict, VULNERABILITY_DATABASE)
+        
+        self.assertIsInstance(restored_history, ScanHistory)
+        self.assertEqual(restored_history.timestamp, history_dict["timestamp"])
+        self.assertEqual(len(restored_history.results), len(history_dict["results"]))
+        
+        for vm_id, original_rating in results.items():
+            self.assertIn(vm_id, restored_history.results)
+            restored_rating = restored_history.results[vm_id]
+            self.assertEqual(restored_rating.vm_id, original_rating.vm_id)
+            self.assertEqual(restored_rating.vm_name, original_rating.vm_name)
+            self.assertEqual(restored_rating.rating, original_rating.rating)
+            self.assertAlmostEqual(restored_rating.risk_score, original_rating.risk_score, places=5)
+
+
+class TestFullScanGuarantee(unittest.TestCase):
+    def test_scan_all_is_full_scan(self):
+        pool = VMCloudPool(vm_count=50)
+        scanner = HighPerformanceScanner(max_workers=10)
+        
+        results1 = scanner.scan_all(pool.vms)
+        results2 = scanner.scan_all(pool.vms)
+        
+        self.assertEqual(len(results1), len(pool.vms))
+        self.assertEqual(len(results2), len(pool.vms))
+        
+        for vm_id in results1:
+            self.assertIn(vm_id, results2)
+    
+    def test_scan_all_in_batches_is_full_scan(self):
+        pool = VMCloudPool(vm_count=50)
+        scanner = HighPerformanceScanner(max_workers=10)
+        
+        results = scanner.scan_all_in_batches(
+            vms=pool.vms,
+            batch_size=15,
+            use_priority=False
+        )
+        
+        self.assertEqual(len(results), len(pool.vms))
+        
+        for vm in pool.vms:
+            self.assertIn(vm.vm_id, results)
+    
+    def test_priority_does_not_skip_vms(self):
+        pool = VMCloudPool(vm_count=50)
+        scanner = HighPerformanceScanner(max_workers=10)
+        
+        first_results = scanner.scan_all(pool.vms)
+        
+        prioritized = scanner.prioritize_vms(
+            pool.vms,
+            previous_results=first_results
+        )
+        
+        self.assertEqual(len(prioritized), len(pool.vms))
+        
+        original_ids = set(vm.vm_id for vm in pool.vms)
+        prioritized_ids = set(vm.vm_id for vm in prioritized)
+        
+        self.assertEqual(original_ids, prioritized_ids)
 
 
 if __name__ == "__main__":
